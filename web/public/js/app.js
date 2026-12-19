@@ -334,7 +334,6 @@ function updateShellChrome() {
     btn.classList.toggle('is-active', btn.dataset.section === state.section);
   });
 
-  const inRoom = Boolean(state.currentRoom);
   $('nav-badge-rooms').hidden = !inRoom;
   const friendReqsCount = (state.friendRequests.incoming?.length || 0) + (state.incomingInvites?.length || 0);
   const fBadge = $('nav-badge-friends');
