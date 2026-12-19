@@ -1,6 +1,6 @@
-import { SyncMateApi, buildWsUrl } from './api.js';
-import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js';
-import { drawTrajectory } from './trajectory.js';
+import { SyncMateApi, buildWsUrl } from './api.js?v=20261219b';
+import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js?v=20261219b';
+import { drawTrajectory } from './trajectory.js?v=20261219b';
 
 const api = new SyncMateApi();
 
