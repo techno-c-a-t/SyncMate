@@ -20,8 +20,6 @@ services:
       POSTGRES_DB: ${DB_NAME:-syncmate}
       POSTGRES_USER: ${DB_USER:-syncmate}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-syncmate_pass}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - syncmate_pg_data:/var/lib/postgresql/data
     healthcheck:
