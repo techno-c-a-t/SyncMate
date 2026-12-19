@@ -40,6 +40,8 @@ public class HttpGoogleOAuthClient implements GoogleOAuthClient {
     private final ObjectMapper objectMapper;
     private final String clientId;
     private final String clientSecret;
+    private final String desktopClientId;
+    private final String desktopClientSecret;
     private final String androidClientId;
     private final HttpClient httpClient;
 
@@ -50,11 +52,15 @@ public class HttpGoogleOAuthClient implements GoogleOAuthClient {
             ObjectMapper objectMapper,
             @Value("${syncmate.auth.google.client-id:}") String clientId,
             @Value("${syncmate.auth.google.client-secret:}") String clientSecret,
+            @Value("${syncmate.auth.google.desktop-client-id:}") String desktopClientId,
+            @Value("${syncmate.auth.google.desktop-client-secret:}") String desktopClientSecret,
             @Value("${syncmate.auth.google.android-client-id:}") String androidClientId
     ) {
         this.objectMapper = objectMapper;
         this.clientId = clientId != null ? clientId.trim() : "";
         this.clientSecret = clientSecret != null ? clientSecret.trim() : "";
+        this.desktopClientId = desktopClientId != null ? desktopClientId.trim() : "";
+        this.desktopClientSecret = desktopClientSecret != null ? desktopClientSecret.trim() : "";
         this.androidClientId = androidClientId != null ? androidClientId.trim() : "";
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(6))
@@ -63,7 +69,7 @@ public class HttpGoogleOAuthClient implements GoogleOAuthClient {
 
     @Override
     public boolean isConfigured() {
-        return !clientId.isEmpty() || !androidClientId.isEmpty();
+        return !clientId.isEmpty() || !desktopClientId.isEmpty() || !androidClientId.isEmpty();
     }
 
     @Override
@@ -72,19 +78,37 @@ public class HttpGoogleOAuthClient implements GoogleOAuthClient {
     }
 
     @Override
-    public String getPrimaryClientId() {
-        return !clientId.isEmpty() ? clientId : androidClientId;
+    public boolean isDesktopCodeFlowEnabled() {
+        return !desktopClientId.isEmpty() && !desktopClientSecret.isEmpty();
     }
 
     @Override
-    public GoogleUserInfo exchangeCodeAndVerify(String code, String redirectUri) {
-        if (!isWebCodeFlowEnabled()) {
-            throw new IllegalStateException("Google OAuth2 для сервера не настроен (укажите GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET)");
+    public String getPrimaryClientId() {
+        return !clientId.isEmpty() ? clientId : (!desktopClientId.isEmpty() ? desktopClientId : androidClientId);
+    }
+
+    @Override
+    public String getClientIdForPlatform(String platform) {
+        if ("desktop".equalsIgnoreCase(platform) && !desktopClientId.isEmpty()) {
+            return desktopClientId;
+        }
+        return getPrimaryClientId();
+    }
+
+    @Override
+    public GoogleUserInfo exchangeCodeAndVerify(String code, String redirectUri, String platform) {
+        boolean useDesktop = "desktop".equalsIgnoreCase(platform);
+        String activeId = useDesktop ? desktopClientId : clientId;
+        String activeSecret = useDesktop ? desktopClientSecret : clientSecret;
+        if (activeId.isEmpty() || activeSecret.isEmpty()) {
+            throw new IllegalStateException(useDesktop
+                    ? "Google OAuth2 для ПК не настроен на сервере (укажите GOOGLE_DESKTOP_CLIENT_ID и GOOGLE_DESKTOP_CLIENT_SECRET)"
+                    : "Google OAuth2 для веба не настроен на сервере (укажите GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET)");
         }
         try {
             String form = "code=" + enc(code)
-                    + "&client_id=" + enc(clientId)
-                    + "&client_secret=" + enc(clientSecret)
+                    + "&client_id=" + enc(activeId)
+                    + "&client_secret=" + enc(activeSecret)
                     + "&redirect_uri=" + enc(redirectUri)
                     + "&grant_type=authorization_code";
 
@@ -134,6 +158,7 @@ public class HttpGoogleOAuthClient implements GoogleOAuthClient {
 
             Set<String> allowedAud = new HashSet<>();
             if (!clientId.isEmpty()) allowedAud.add(clientId);
+            if (!desktopClientId.isEmpty()) allowedAud.add(desktopClientId);
             if (!androidClientId.isEmpty()) allowedAud.add(androidClientId);
             Set<String> tokenAud = claims.getAudience();
             if (tokenAud == null || tokenAud.stream().noneMatch(allowedAud::contains)) {

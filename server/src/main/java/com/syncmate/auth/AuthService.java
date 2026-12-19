@@ -134,20 +134,26 @@ public class AuthService {
         return new GoogleConfigResponse(
                 googleOAuthClient.isConfigured(),
                 googleOAuthClient.getPrimaryClientId(),
-                googleOAuthClient.isWebCodeFlowEnabled()
+                googleOAuthClient.isWebCodeFlowEnabled(),
+                googleOAuthClient.isDesktopCodeFlowEnabled()
         );
     }
 
-    public GoogleAuthUrlResponse createGoogleAuthUrl(String redirectUri) {
-        if (!googleOAuthClient.isWebCodeFlowEnabled()) {
-            throw new IllegalStateException("Google OAuth2 не настроен на сервере");
+    public GoogleAuthUrlResponse createGoogleAuthUrl(String redirectUri, String rawPlatform) {
+        String platform = normalizePlatform(rawPlatform);
+        if ("desktop".equals(platform)) {
+            if (!googleOAuthClient.isDesktopCodeFlowEnabled()) {
+                throw new IllegalStateException("Google OAuth2 для ПК не настроен на сервере");
+            }
+        } else if (!googleOAuthClient.isWebCodeFlowEnabled()) {
+            throw new IllegalStateException("Google OAuth2 для веба не настроен на сервере");
         }
         String validatedRedirect = validateRedirectUri(redirectUri);
         String nonce = UUID.randomUUID().toString();
-        String state = jwtService.generateOAuthStateToken(validatedRedirect, nonce);
+        String state = jwtService.generateOAuthStateToken(validatedRedirect, nonce, platform);
 
         String authUrl = GOOGLE_AUTH_ENDPOINT
-                + "?client_id=" + enc(googleOAuthClient.getPrimaryClientId())
+                + "?client_id=" + enc(googleOAuthClient.getClientIdForPlatform(platform))
                 + "&redirect_uri=" + enc(validatedRedirect)
                 + "&response_type=code"
                 + "&scope=" + enc("openid email profile")
@@ -160,11 +166,21 @@ public class AuthService {
     @Transactional
     public AuthResponse loginWithGoogleCode(GoogleCodeLoginRequest request) {
         String validatedRedirect = validateRedirectUri(request.redirectUri());
-        if (!jwtService.isOAuthStateValid(request.state(), validatedRedirect)) {
+        String platform = jwtService.extractValidOAuthStatePlatform(request.state(), validatedRedirect);
+        if (platform == null) {
             throw new InvalidTokenException("Недействительный или истёкший OAuth2 state");
         }
-        GoogleUserInfo googleUser = googleOAuthClient.exchangeCodeAndVerify(request.code(), validatedRedirect);
+        GoogleUserInfo googleUser = googleOAuthClient.exchangeCodeAndVerify(request.code(), validatedRedirect, platform);
         return loginOrRegisterGoogleUser(googleUser);
+    }
+
+    private static String normalizePlatform(String rawPlatform) {
+        if (rawPlatform == null) return "web";
+        String lower = rawPlatform.trim().toLowerCase(Locale.ROOT);
+        if ("desktop".equals(lower) || "mobile".equals(lower)) {
+            return lower;
+        }
+        return "web";
     }
 
     @Transactional

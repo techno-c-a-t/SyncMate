@@ -53,12 +53,17 @@ class GoogleOAuthAndHistoryIntegrationTest {
     void googleOAuthActsAsBothRegisterAndLoginAndLinksVerifiedEmail() throws Exception {
         when(googleOAuthClient.isConfigured()).thenReturn(true);
         when(googleOAuthClient.isWebCodeFlowEnabled()).thenReturn(true);
+        when(googleOAuthClient.isDesktopCodeFlowEnabled()).thenReturn(true);
         when(googleOAuthClient.getPrimaryClientId()).thenReturn("test-google-client.apps.googleusercontent.com");
+        when(googleOAuthClient.getClientIdForPlatform("web")).thenReturn("test-google-client.apps.googleusercontent.com");
+        when(googleOAuthClient.getClientIdForPlatform("mobile")).thenReturn("test-google-client.apps.googleusercontent.com");
+        when(googleOAuthClient.getClientIdForPlatform("desktop")).thenReturn("test-desktop-client.apps.googleusercontent.com");
 
         mockMvc.perform(get("/api/v1/auth/google/config"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.enabled").value(true))
-                .andExpect(jsonPath("$.hasWebCodeFlow").value(true));
+                .andExpect(jsonPath("$.hasWebCodeFlow").value(true))
+                .andExpect(jsonPath("$.hasDesktopCodeFlow").value(true));
 
         String redirectUri = "http://127.0.0.1:8081/oauth/google/callback";
         MvcResult urlRes = mockMvc.perform(get("/api/v1/auth/google/url").param("redirectUri", redirectUri))
@@ -69,7 +74,7 @@ class GoogleOAuthAndHistoryIntegrationTest {
         String state = objectMapper.readTree(urlRes.getResponse().getContentAsString()).get("state").asText();
 
         GoogleUserInfo firstUser = new GoogleUserInfo("sub-alice-001", "Alice.Runner@gmail.com", true, "Alice Runner");
-        when(googleOAuthClient.exchangeCodeAndVerify(eq("auth-code-1"), eq(redirectUri))).thenReturn(firstUser);
+        when(googleOAuthClient.exchangeCodeAndVerify(eq("auth-code-1"), eq(redirectUri), eq("web"))).thenReturn(firstUser);
 
         // 1. First Google login -> auto-registers
         MvcResult regRes = mockMvc.perform(post("/api/v1/auth/google/code")
@@ -135,6 +140,26 @@ class GoogleOAuthAndHistoryIntegrationTest {
                 .andExpect(jsonPath("$.userId").value(bob.getId()))
                 .andExpect(jsonPath("$.username").value("bob_local"));
         assertEquals(AuthProvider.BOTH, userRepository.findById(bob.getId()).orElseThrow().getAuthProvider());
+
+        // 6. Desktop platform flow uses desktop client & exchanges code with platform=desktop
+        String desktopRedirect = "http://127.0.0.1:54321/callback";
+        MvcResult deskUrlRes = mockMvc.perform(get("/api/v1/auth/google/url")
+                        .param("redirectUri", desktopRedirect)
+                        .param("platform", "desktop"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authUrl").isNotEmpty())
+                .andReturn();
+        String deskState = objectMapper.readTree(deskUrlRes.getResponse().getContentAsString()).get("state").asText();
+        when(googleOAuthClient.exchangeCodeAndVerify(eq("desk-code-1"), eq(desktopRedirect), eq("desktop"))).thenReturn(firstUser);
+        mockMvc.perform(post("/api/v1/auth/google/code")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "code", "desk-code-1",
+                                "redirectUri", desktopRedirect,
+                                "state", deskState
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(aliceId));
     }
 
     @Test

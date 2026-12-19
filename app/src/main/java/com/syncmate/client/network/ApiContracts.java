@@ -233,7 +233,7 @@ public final class ApiContracts {
 
     public record ErrorResponse(String errorCode, String message, Instant timestamp) {}
 
-    public record GoogleConfigResponse(boolean enabled, String clientId, boolean hasWebCodeFlow) {}
+    public record GoogleConfigResponse(boolean enabled, String clientId, boolean hasWebCodeFlow, boolean hasDesktopCodeFlow) {}
     public record GoogleAuthUrlResponse(String authUrl, String state) {}
     public record GoogleCodeLoginRequest(String code, String redirectUri, String state) {}
 

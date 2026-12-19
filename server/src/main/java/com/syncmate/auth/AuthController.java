@@ -62,8 +62,11 @@ public class AuthController {
     }
 
     @GetMapping("/google/url")
-    public ResponseEntity<GoogleAuthUrlResponse> googleAuthUrl(@RequestParam("redirectUri") String redirectUri) {
-        return ResponseEntity.ok(authService.createGoogleAuthUrl(redirectUri));
+    public ResponseEntity<GoogleAuthUrlResponse> googleAuthUrl(
+            @RequestParam("redirectUri") String redirectUri,
+            @RequestParam(name = "platform", defaultValue = "web") String platform
+    ) {
+        return ResponseEntity.ok(authService.createGoogleAuthUrl(redirectUri, platform));
     }
 
     @PostMapping("/google/code")

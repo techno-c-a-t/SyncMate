@@ -1246,6 +1246,17 @@ async function refreshGoogleAuthUi() {
   }
 }
 
+function parseJwtPayloadUnsafe(jwt) {
+  try {
+    const part = String(jwt || '').split('.')[1];
+    if (!part) return null;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(atob(b64));
+  } catch {
+    return null;
+  }
+}
+
 async function handleGoogleCallbackIfPresent() {
   if (window.location.pathname !== '/oauth/google/callback') return false;
   const params = new URLSearchParams(window.location.search);
@@ -1260,6 +1271,27 @@ async function handleGoogleCallbackIfPresent() {
     return false;
   }
   if (!code || !oauthState) return false;
+
+  const statePayload = parseJwtPayloadUnsafe(oauthState);
+  if (statePayload?.platform === 'mobile') {
+    const deepLink = `syncmate://oauth/google?code=${encodeURIComponent(code)}&state=${encodeURIComponent(oauthState)}`;
+    updateShellChrome();
+    const dlg = $('info-dialog');
+    $('info-dialog-title').textContent = 'Возврат в приложение SyncMate';
+    const body = $('info-dialog-body');
+    body.replaceChildren(el('p', 'muted-text', 'Авторизация в Google завершена. Нажмите кнопку ниже, если приложение SyncMate не открылось автоматически.'));
+    const actions = $('info-dialog-actions');
+    actions.replaceChildren();
+    const openLink = el('a', 'btn btn--primary', 'Открыть SyncMate');
+    openLink.href = deepLink;
+    const closeBtn = el('button', 'btn btn--secondary', 'Закрыть');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => dlg.close());
+    actions.append(closeBtn, openLink);
+    dlg.showModal();
+    window.location.href = deepLink;
+    return false;
+  }
 
   try {
     await api.loginWithGoogleCode(code, redirectUri, oauthState);

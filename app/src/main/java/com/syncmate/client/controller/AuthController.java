@@ -123,7 +123,7 @@ public class AuthController {
                 boolean googleOk = false;
                 try {
                     GoogleConfigResponse gCfg = apiClient.getGoogleAuthConfig();
-                    googleOk = gCfg != null && gCfg.enabled() && gCfg.hasWebCodeFlow();
+                    googleOk = gCfg != null && gCfg.enabled() && gCfg.hasDesktopCodeFlow();
                 } catch (Exception ignored) {
                 }
                 boolean finalGoogleOk = googleOk;

@@ -43,11 +43,12 @@ public class JwtService {
                 .compact();
     }
 
-    public String generateOAuthStateToken(String redirectUri, String nonce) {
+    public String generateOAuthStateToken(String redirectUri, String nonce, String platform) {
         Map<String, Object> claims = new HashMap<>();
         claims.put(TOKEN_TYPE_CLAIM, OAUTH_STATE_TYPE);
         claims.put("redirectUri", redirectUri);
         claims.put("nonce", nonce);
+        claims.put("platform", platform != null ? platform : "web");
         return Jwts.builder()
                 .claims(claims)
                 .subject("google_oauth")
@@ -57,17 +58,21 @@ public class JwtService {
                 .compact();
     }
 
-    public boolean isOAuthStateValid(String stateToken, String expectedRedirectUri) {
+    public String extractValidOAuthStatePlatform(String stateToken, String expectedRedirectUri) {
         try {
             Claims claims = extractAllClaims(stateToken);
             String type = claims.get(TOKEN_TYPE_CLAIM, String.class);
             String redirectUri = claims.get("redirectUri", String.class);
-            return OAUTH_STATE_TYPE.equals(type)
-                    && expectedRedirectUri != null
-                    && expectedRedirectUri.equals(redirectUri)
-                    && !claims.getExpiration().before(new Date());
+            if (!OAUTH_STATE_TYPE.equals(type)
+                    || expectedRedirectUri == null
+                    || !expectedRedirectUri.equals(redirectUri)
+                    || claims.getExpiration().before(new Date())) {
+                return null;
+            }
+            String platform = claims.get("platform", String.class);
+            return platform != null && !platform.isBlank() ? platform : "web";
         } catch (Exception e) {
-            return false;
+            return null;
         }
     }
 

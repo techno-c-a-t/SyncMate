@@ -141,10 +141,10 @@ class SyncMateApi(
         )
     }
 
-    fun getGoogleAuthUrl(redirectUri: String): Pair<String, String> {
+    fun getGoogleAuthUrl(redirectUri: String, platform: String = "mobile"): Pair<String, String> {
         val dto = sendJson(
             "GET",
-            "/auth/google/url?redirectUri=${encodeQuery(redirectUri)}",
+            "/auth/google/url?platform=${encodeQuery(platform)}&redirectUri=${encodeQuery(redirectUri)}",
             null,
             authenticated = false,
             GoogleAuthUrlResponseDto::class.java

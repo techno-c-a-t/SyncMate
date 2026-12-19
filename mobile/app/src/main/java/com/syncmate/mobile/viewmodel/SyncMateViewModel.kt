@@ -47,13 +47,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 
 class SyncMateViewModel(application: Application) : AndroidViewModel(application), SyncMateActions {
 
@@ -76,6 +69,9 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     @Volatile
     private var pendingStartRealGps: Boolean = false
+
+    @Volatile
+    private var pendingGoogleRedirectUri: String? = null
 
     private val daemonBatchSender: (roomId: Long, schemaVersion: Int, points: List<TelemetryPointProto>) -> Boolean =
         { roomId, schemaVersion, points ->
@@ -296,46 +292,36 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onStartGoogleLogin() {
         runAction(showLoading = true) {
+            val redirectUri = computeGoogleCallbackUri()
+            pendingGoogleRedirectUri = redirectUri
+            val (authUrl, _) = withContext(Dispatchers.IO) {
+                api.getGoogleAuthUrl(redirectUri, platform = "mobile")
+            }
+            withContext(Dispatchers.Main) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appContext.startActivity(intent)
+            }
+        }
+    }
+
+    fun handleGoogleOAuthRedirect(uri: Uri) {
+        val error = uri.getQueryParameter("error")
+        if (!error.isNullOrBlank()) {
+            showToast("Вход через Google", "Авторизация отменена ($error)", isError = true)
+            return
+        }
+        val code = uri.getQueryParameter("code")
+        val state = uri.getQueryParameter("state")
+        if (code.isNullOrBlank() || state.isNullOrBlank()) {
+            showToast("Вход через Google", "Отсутствуют параметры авторизации", isError = true)
+            return
+        }
+        val redirectUri = pendingGoogleRedirectUri ?: computeGoogleCallbackUri()
+        pendingGoogleRedirectUri = null
+        runAction(showLoading = true) {
             val session = withContext(Dispatchers.IO) {
-                val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
-                socket.soTimeout = 120_000
-                socket.use { srv ->
-                    val redirectUri = "http://127.0.0.1:${srv.localPort}/callback"
-                    val (authUrl, _) = api.getGoogleAuthUrl(redirectUri)
-
-                    withContext(Dispatchers.Main) {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        appContext.startActivity(intent)
-                    }
-
-                    val params = withTimeoutOrNull(120_000L) {
-                        srv.accept().use { client ->
-                            val reader = BufferedReader(InputStreamReader(client.getInputStream()))
-                            val reqLine = reader.readLine() ?: ""
-                            val path = reqLine.split(" ").getOrNull(1) ?: ""
-                            val query = path.substringAfter("?", "")
-                            val parsed = parseOAuthQuery(query)
-                            val body = "<html><body style='font-family:sans-serif;background:#0b101b;color:#f1f5f9;padding:32px'>" +
-                                "<h2>SyncMate</h2><p>Авторизация через Google завершена. Вернитесь в приложение.</p></body></html>"
-                            val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
-                            val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
-                            val out = client.getOutputStream()
-                            out.write(resp.toByteArray(StandardCharsets.UTF_8))
-                            out.write(bodyBytes)
-                            out.flush()
-                            parsed
-                        }
-                    } ?: throw IllegalStateException("Время ожидания ответа от Google истекло")
-
-                    val err = params["error"]
-                    if (!err.isNullOrBlank()) {
-                        throw IllegalStateException("Вход через Google отменён ($err)")
-                    }
-                    val code = params["code"] ?: throw IllegalStateException("Google не вернул code")
-                    val state = params["state"] ?: throw IllegalStateException("Google не вернул state")
-                    api.loginWithGoogleCode(code, redirectUri, state)
-                }
+                api.loginWithGoogleCode(code, redirectUri, state)
             }
             _uiState.update { it.copy(session = session) }
             showToast("Вход через Google", "Добро пожаловать, ${session.username}")
@@ -343,18 +329,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun parseOAuthQuery(raw: String): Map<String, String> {
-        if (raw.isBlank()) return emptyMap()
-        val result = mutableMapOf<String, String>()
-        for (pair in raw.split("&")) {
-            val eq = pair.indexOf('=')
-            if (eq > 0) {
-                val k = URLDecoder.decode(pair.substring(0, eq), "UTF-8")
-                val v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
-                result[k] = v
-            }
-        }
-        return result
+    private fun computeGoogleCallbackUri(): String {
+        val raw = api.getBaseUrl().trimEnd('/')
+        val root = if (raw.endsWith("/api/v1")) raw.dropLast("/api/v1".length) else raw
+        return "$root/oauth/google/callback"
     }
 
     override fun onRefreshSession() {

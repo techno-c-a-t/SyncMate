@@ -1,8 +1,10 @@
 package com.syncmate.mobile
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity() {
         )
 
         viewModel = ViewModelProvider(this)[SyncMateViewModel::class.java]
+        handleOAuthIntent(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -71,6 +74,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val data: Uri = intent?.data ?: return
+        if (data.scheme == "syncmate" && data.host == "oauth" && ::viewModel.isInitialized) {
+            viewModel.handleGoogleOAuthRedirect(data)
+            intent.data = null
         }
     }
 

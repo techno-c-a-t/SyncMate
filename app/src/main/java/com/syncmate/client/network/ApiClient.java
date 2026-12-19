@@ -70,7 +70,7 @@ public class ApiClient {
 
     public GoogleAuthUrlResponse getGoogleAuthUrl(String redirectUri) {
         String encoded = URLEncoder.encode(redirectUri, StandardCharsets.UTF_8);
-        return send("GET", "/auth/google/url?redirectUri=" + encoded, null, false, GoogleAuthUrlResponse.class);
+        return send("GET", "/auth/google/url?platform=desktop&redirectUri=" + encoded, null, false, GoogleAuthUrlResponse.class);
     }
 
     public UserSession loginWithGoogleCode(String code, String redirectUri, String state) {
