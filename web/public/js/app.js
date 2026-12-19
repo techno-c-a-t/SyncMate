@@ -305,12 +305,20 @@ function setupAuthForm() {
   });
 }
 
+let lastViewKey = '';
+
 function updateShellChrome() {
   const authed = Boolean(api.session?.accessToken);
+  const inRoom = Boolean(state.currentRoom);
+  const nextViewKey = !authed ? 'auth' : (state.section === 'rooms' ? (inRoom ? 'rooms:active' : 'rooms:hub') : state.section);
+  const viewChanged = nextViewKey !== lastViewKey;
+  lastViewKey = nextViewKey;
+
   $('auth-view').hidden = authed;
   $('app-shell').hidden = !authed;
   if (!authed) {
     document.title = 'SyncMate — Вход';
+    if (viewChanged) window.scrollTo(0, 0);
     return;
   }
 
@@ -347,6 +355,7 @@ function updateShellChrome() {
   $('page-title').textContent = title;
   $('page-subtitle').textContent = subtitle;
   document.title = `${title} | SyncMate`;
+  if (viewChanged) window.scrollTo(0, 0);
 }
 
 // --- Rooms Hub ---
@@ -1118,11 +1127,22 @@ function bindEvents(drawerCtrl) {
     });
   });
 
+  const resetAuthAfterLogout = () => {
+    $('auth-form').reset();
+    $('auth-username-err').textContent = '';
+    $('auth-password-err').textContent = '';
+    $('auth-username').removeAttribute('aria-invalid');
+    $('auth-password').removeAttribute('aria-invalid');
+    $('auth-submit-error').hidden = true;
+    $('tab-login').click();
+  };
+
   const handleLogout = async () => {
     teardownRoom();
     drawerCtrl.closeDrawer();
     await api.logout();
     state.profile = null;
+    resetAuthAfterLogout();
     updateShellChrome();
   };
   $('sidebar-logout-btn').addEventListener('click', handleLogout);
@@ -1131,6 +1151,7 @@ function bindEvents(drawerCtrl) {
     teardownRoom();
     await api.logoutAll();
     state.profile = null;
+    resetAuthAfterLogout();
     updateShellChrome();
   });
 

@@ -384,7 +384,7 @@
     text-align: center;
   }
   .btn:active:not(:disabled) { transform: translateY(1px); }
-  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn:disabled { opacity: 0.42; filter: saturate(0.35); cursor: not-allowed; }
   .btn--sm { min-height: 40px; padding: 8px 12px; font-size: 0.875rem; }
   .btn--full { width: 100%; }
 
