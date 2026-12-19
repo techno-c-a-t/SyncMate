@@ -1,0 +1,111 @@
+syntax = "proto3";
+
+package syncmate.telemetry;
+
+option java_package = "com.syncmate.telemetry.proto";
+option java_multiple_files = true;
+
+message TelemetryPointProto {
+  double lat = 1;
+  double lon = 2;
+  int64 timestamp_ms = 3;
+  optional float speed_mps = 4;      // v2
+  optional int32 heart_rate = 5;     // v2
+  optional float altitude_m = 6;     // опционально от устройства (fallback для DEM)
+  optional int32 steps = 7;          // накопленные шаги за тренировку (шагомер)
+  optional float accuracy_m = 8;     // точность GPS в метрах
+}
+
+message TelemetryBatchProto {
+  int32 schema_version = 1;          // 1 or 2
+  repeated TelemetryPointProto points = 2;
+}
+
+message TrackCoordProto {
+  double lat = 1;
+  double lon = 2;
+  int64 timestamp_ms = 3;
+  optional float altitude_m = 4;
+}
+
+message ParticipantSnapshotProto {
+  int64 user_id = 1;
+  string username = 2;
+  string display_name = 3;
+  string avatar_color = 4;
+  bool has_position = 5;
+  double last_lat = 6;
+  double last_lon = 7;
+  double total_distance_meters = 8;
+  float current_speed_mps = 9;
+  float avg_speed_mps = 10;
+  optional int32 last_heart_rate = 11;
+  int32 accepted_points = 12;
+  int32 rejected_points = 13;
+  int64 last_point_at_ms = 14;
+  repeated TrackCoordProto track = 15;
+  double elevation_gain_meters = 16;
+  double elevation_loss_meters = 17;
+  double calories_burned = 18;
+  int32 total_steps = 19;
+  int32 cadence_spm = 20;
+  bool is_paused = 21;
+  bool personal_finished = 22;
+  int64 personal_finished_at_ms = 23;
+  int64 active_duration_sec = 24;
+  string finish_reason = 25;
+  optional float weather_temp_c = 26;
+  optional float weather_wind_mps = 27;
+  optional int32 weather_code = 28;
+  string weather_summary = 29;
+  bool suspicious_activity = 30;
+}
+
+message RoomSnapshotProto {
+  int64 room_id = 1;
+  int64 server_time_ms = 2;
+  int32 broadcast_interval_sec = 3;
+  string room_status = 4;
+  repeated ParticipantSnapshotProto participants = 5;
+  string room_mode = 6;              // NORMAL / MARATHON
+  string goal_type = 7;              // NONE / DISTANCE_METERS / DURATION_SEC / CALORIES / GEO_POINT
+  double goal_value = 8;
+  int64 started_at_ms = 9;
+  int64 finished_at_ms = 10;
+}
+
+message TelemetryAckProto {
+  int32 accepted_count = 1;
+  int32 rejected_count = 2;
+  double total_distance_meters = 3;
+  float current_speed_mps = 4;
+  float avg_speed_mps = 5;
+  optional int32 last_heart_rate = 6;
+  double elevation_gain_meters = 7;
+  double calories_burned = 8;
+  int32 total_steps = 9;
+  bool personal_finished = 10;
+  string finish_reason = 11;
+}
+
+message WsErrorProto {
+  string error_code = 1;
+  string message = 2;
+}
+
+message WsClientEnvelope {
+  oneof payload {
+    TelemetryBatchProto telemetry_batch = 1;
+    int64 ping_ms = 2;
+  }
+}
+
+message WsServerEnvelope {
+  oneof payload {
+    RoomSnapshotProto room_snapshot = 1;
+    TelemetryAckProto telemetry_ack = 2;
+    WsErrorProto error = 3;
+    int64 pong_ms = 4;
+    string room_status = 5;
+  }
+}

@@ -1,0 +1,22 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:syncmatedb;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: false
+  h2:
+    console:
+      enabled: true
+
+syncmate:
+  telemetry:
+    pause-min-seconds: 2
+    pause-cooldown-seconds: 3
+  external:
+    open-meteo:
+      enabled: false

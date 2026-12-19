@@ -28,10 +28,15 @@ Thumbs.db
 # 1. Gradle & Сборка (Build artifacts)
 # ===============================
 .gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
 **/build/
 build/
 out/
 **/out/
+bin/
+**/bin/
 *.class
 
 # Игнорируем скомпилированные библиотеки, НО оставляем Gradle Wrapper!
@@ -51,22 +56,28 @@ out/
 .navigation/
 
 # ===============================
-# 3. Android (для папки app)
+# 3. Android (для папки mobile)
 # ===============================
 local.properties
+**/local.properties
 .cxx/
 captures/
 *.apk
 *.aab
+*.jks
+*.keystore
 
 # ===============================
-# 4. Временные файлы и ОС
+# 4. Временные файлы, логи и ОС
 # ===============================
 .DS_Store
 Thumbs.db
 *~
 *.swp
 *.log
+*.log.gz
+logs/
+**/logs/
 /tmp/
 
 # ===============================
@@ -75,3 +86,6 @@ Thumbs.db
 *.pem
 *.key
 *.env
+.env
+.env.*
+!.env.example

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-BASE_URL="http://localhost:8080/api/v1/rooms"
+BASE_URL="${SYNCMATE_BASE_URL:-http://localhost:8080/api/v1/rooms}"
 
 # Цвета для вывода в консоль
 GREEN='\033[0;32m'
