@@ -232,4 +232,80 @@ public final class ApiContracts {
     ) {}
 
     public record ErrorResponse(String errorCode, String message, Instant timestamp) {}
+
+    public record GoogleConfigResponse(boolean enabled, String clientId, boolean hasWebCodeFlow) {}
+    public record GoogleAuthUrlResponse(String authUrl, String state) {}
+    public record GoogleCodeLoginRequest(String code, String redirectUri, String state) {}
+
+    public record TrackCoordDto(double lat, double lon, long timestampMs, Float altitudeM) {}
+
+    public record HistoryTotalsDto(
+            long totalWorkouts,
+            double totalDistanceMeters,
+            long totalDurationSec,
+            double totalCaloriesBurned
+    ) {}
+
+    public record WorkoutHistorySummaryDto(
+            Long roomId,
+            String title,
+            String inviteCode,
+            String roomStatus,
+            String roomMode,
+            String goalType,
+            Double goalValue,
+            Instant startedAt,
+            Instant finishedAt,
+            Instant recordedAt,
+            double totalDistanceMeters,
+            long activeDurationSec,
+            double avgSpeedMps,
+            double elevationGainMeters,
+            double elevationLossMeters,
+            double caloriesBurned,
+            int totalSteps,
+            int cadenceSpm,
+            Integer lastHeartRate,
+            boolean personalFinished,
+            String finishReason,
+            Float weatherTempC,
+            String weatherSummary,
+            boolean suspiciousActivity,
+            int participantCount,
+            int myRank
+    ) {}
+
+    public record HistoryPageResponse(
+            List<WorkoutHistorySummaryDto> content,
+            int page,
+            int size,
+            long totalElements,
+            int totalPages,
+            boolean hasNext,
+            HistoryTotalsDto totals
+    ) {}
+
+    public record WorkoutHistoryParticipantDto(
+            Long userId,
+            String username,
+            String displayName,
+            String avatarColor,
+            int rank,
+            double totalDistanceMeters,
+            long activeDurationSec,
+            double avgSpeedMps,
+            double elevationGainMeters,
+            double caloriesBurned,
+            int totalSteps,
+            Integer lastHeartRate,
+            boolean personalFinished,
+            String finishReason,
+            boolean suspiciousActivity
+    ) {}
+
+    public record WorkoutHistoryDetailDto(
+            WorkoutHistorySummaryDto summary,
+            List<WorkoutHistoryParticipantDto> participants,
+            List<TrackCoordDto> myTrack
+    ) {}
 }

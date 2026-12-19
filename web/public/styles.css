@@ -798,6 +798,72 @@
   .toast.is-error { border-left-color: var(--danger); }
   .toast-title { font-weight: 700; font-size: 0.9rem; }
   .toast-body { font-size: 0.82rem; color: var(--text-secondary); }
+
+  /* Google OAuth2 & History */
+  .oauth-block {
+    display: grid;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  .oauth-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text-secondary);
+    font-size: 0.8125rem;
+  }
+  .oauth-divider::before,
+  .oauth-divider::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .btn--google {
+    background: #ffffff;
+    color: #111827;
+    border-color: #d1d5db;
+  }
+  .btn--google:hover:not(:disabled) {
+    background: #f3f4f6;
+  }
+  .oauth-hint {
+    font-size: 0.78rem;
+    text-align: center;
+  }
+
+  .kpi-strip {
+    display: grid;
+    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  }
+  .kpi-card {
+    gap: var(--space-1);
+    padding: var(--space-3);
+  }
+  .kpi-value {
+    font-size: 1.2rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .history-card {
+    cursor: pointer;
+    transition: border-color 140ms ease, transform 120ms ease;
+  }
+  .history-card:hover {
+    border-color: #3b4e73;
+  }
+  .history-canvas-wrap {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: var(--space-2);
+  }
+  .history-canvas-wrap canvas {
+    width: 100%;
+    height: 220px;
+    display: block;
+  }
 }
 
 @layer utilities {

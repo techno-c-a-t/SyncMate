@@ -38,12 +38,14 @@ public class AuthView extends JPanel {
     private final JPasswordField passwordField;
     private final JButton devFillBtn;
     private final JButton submitBtn;
+    private final JButton googleBtn;
     private final JTextArea errorLabel;
 
     private boolean registerMode = false;
     private BiConsumer<String, String> onLogin;
     private BiConsumer<String, String> onRegister;
     private Consumer<String> onPing;
+    private Runnable onGoogleLogin;
 
     public AuthView() {
         super(new MigLayout("fill, insets 28", "[grow 52, fill, 0::]24[grow 48, fill, 0::]", "[grow, fill]"));
@@ -128,6 +130,13 @@ public class AuthView extends JPanel {
         submitBtn = UiFactory.primaryButton("Войти в SyncMate");
         submitBtn.addActionListener(e -> submit());
         authCard.add(submitBtn, "growx, h 42!, gaptop 4");
+
+        googleBtn = UiFactory.secondaryButton("Войти через Google");
+        googleBtn.setVisible(false);
+        googleBtn.addActionListener(e -> {
+            if (onGoogleLogin != null) onGoogleLogin.run();
+        });
+        authCard.add(googleBtn, "growx, h 40!, hidemode 3");
 
         devFillBtn = UiFactory.ghostButton("Подставить тестовый аккаунт (alex_runner)");
         devFillBtn.addActionListener(e -> {
@@ -224,6 +233,7 @@ public class AuthView extends JPanel {
 
     public void setLoading(boolean loading) {
         submitBtn.setEnabled(!loading);
+        googleBtn.setEnabled(!loading);
         usernameField.setEnabled(!loading);
         passwordField.setEnabled(!loading);
         pingButton.setEnabled(!loading);
@@ -231,6 +241,16 @@ public class AuthView extends JPanel {
         submitBtn.setText(loading
                 ? "Подождите..."
                 : (registerMode ? "Создать аккаунт" : "Войти в SyncMate"));
+    }
+
+    public void setGoogleAuthAvailable(boolean available) {
+        googleBtn.setVisible(available);
+        revalidate();
+        repaint();
+    }
+
+    public void setOnGoogleLogin(Runnable onGoogleLogin) {
+        this.onGoogleLogin = onGoogleLogin;
     }
 
     public void setOnLogin(BiConsumer<String, String> onLogin) {

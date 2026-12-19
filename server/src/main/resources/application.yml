@@ -47,3 +47,9 @@ syncmate:
       timeout-ms: 1500
   cors:
     allowed-origin-patterns: ${CORS_ALLOWED_ORIGINS:*}
+  auth:
+    google:
+      client-id: ${GOOGLE_CLIENT_ID:}
+      client-secret: ${GOOGLE_CLIENT_SECRET:}
+      android-client-id: ${GOOGLE_ANDROID_CLIENT_ID:}
+      allowed-redirect-origins: ${GOOGLE_ALLOWED_REDIRECT_ORIGINS:}

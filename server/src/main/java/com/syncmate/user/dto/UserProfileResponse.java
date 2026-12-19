@@ -12,7 +12,9 @@ public record UserProfileResponse(
         String avatarColor,
         String favoriteActivity,
         Double weightKg,
-        Instant createdAt
+        Instant createdAt,
+        String email,
+        String authProvider
 ) {
     public static UserProfileResponse fromEntity(User user) {
         return new UserProfileResponse(
@@ -23,7 +25,9 @@ public record UserProfileResponse(
                 user.getAvatarColor() != null ? user.getAvatarColor() : "#22C55E",
                 user.getFavoriteActivity() != null ? user.getFavoriteActivity() : "Бег",
                 user.getWeightKg(),
-                user.getCreatedAt()
+                user.getCreatedAt(),
+                user.getEmail(),
+                user.getAuthProvider().name()
         );
     }
 }

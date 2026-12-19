@@ -160,6 +160,20 @@ export class SyncMateApi {
     return s;
   }
 
+  getGoogleAuthConfig() {
+    return this.request('GET', '/auth/google/config', null, false, false);
+  }
+
+  getGoogleAuthUrl(redirectUri) {
+    return this.request('GET', `/auth/google/url?redirectUri=${encodeURIComponent(redirectUri)}`, null, false, false);
+  }
+
+  async loginWithGoogleCode(code, redirectUri, state) {
+    const s = await this.request('POST', '/auth/google/code', { code, redirectUri, state }, false, false);
+    this.setSession(s);
+    return s;
+  }
+
   async logout() {
     const refreshToken = this.session?.refreshToken;
     try {
@@ -234,4 +248,15 @@ export class SyncMateApi {
   acceptFriendRequest(id) { return this.request('POST', `/friends/requests/${id}/accept`, null, true); }
   declineFriendRequest(id) { return this.request('POST', `/friends/requests/${id}/decline`, null, true); }
   removeFriend(uid) { return this.request('DELETE', `/friends/${uid}`, null, true); }
+
+  getHistory(page = 0, size = 12) {
+    return this.request('GET', `/history?page=${page}&size=${size}`, null, true);
+  }
+  getHistoryDetail(roomId) {
+    return this.request('GET', `/history/${roomId}`, null, true);
+  }
+  getHistoryTrack(roomId, userId = null) {
+    const q = userId != null ? `?userId=${encodeURIComponent(userId)}` : '';
+    return this.request('GET', `/history/${roomId}/track${q}`, null, true);
+  }
 }

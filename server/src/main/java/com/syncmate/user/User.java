@@ -18,6 +18,16 @@ public class User {
     @Column(nullable = false)
     private String password;
 
+    @Column(unique = true, length = 255)
+    private String email;
+
+    @Column(name = "google_sub", unique = true, length = 128)
+    private String googleSub;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "auth_provider", length = 16, columnDefinition = "varchar(16) default 'LOCAL'")
+    private AuthProvider authProvider = AuthProvider.LOCAL;
+
     @Column(length = 60)
     private String displayName;
 
@@ -60,6 +70,9 @@ public class User {
         if (weightKg == null || weightKg < 25.0 || weightKg > 250.0) {
             weightKg = 70.0;
         }
+        if (authProvider == null) {
+            authProvider = AuthProvider.LOCAL;
+        }
         if (createdAt == null) {
             createdAt = Instant.now();
         }
@@ -68,6 +81,19 @@ public class User {
     public Long getId() { return id; }
     public String getUsername() { return username; }
     public String getPassword() { return password; }
+
+    public String getEmail() { return email; }
+    public void setEmail(String email) { this.email = email; }
+
+    public String getGoogleSub() { return googleSub; }
+    public void setGoogleSub(String googleSub) { this.googleSub = googleSub; }
+
+    public AuthProvider getAuthProvider() { return authProvider != null ? authProvider : AuthProvider.LOCAL; }
+    public void setAuthProvider(AuthProvider authProvider) { this.authProvider = authProvider; }
+
+    public boolean hasLocalPassword() {
+        return getAuthProvider() != AuthProvider.GOOGLE;
+    }
 
     public String getDisplayName() { return displayName; }
     public void setDisplayName(String displayName) { this.displayName = displayName; }

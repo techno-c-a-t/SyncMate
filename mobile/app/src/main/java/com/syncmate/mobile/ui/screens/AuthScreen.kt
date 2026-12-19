@@ -281,6 +281,28 @@ fun AuthScreen(
                     )
                 }
 
+                if (uiState.googleAuthEnabled) {
+                    OutlinedButton(
+                        onClick = actions::onStartGoogleLogin,
+                        enabled = !uiState.isLoading,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, BorderColor),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF111827)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = "Войти через Google",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
                 OutlinedButton(
                     onClick = {
                         username = "alex_runner"

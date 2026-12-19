@@ -55,7 +55,7 @@ public class AppShellView extends JPanel {
     private final RoomsHubView roomsHubView;
     private final ActiveRoomView activeRoomView;
     private final ProfileView profileView;
-    private final PlaceholderView historyPlaceholder;
+    private final HistoryView historyView;
     private final FriendsView friendsView;
     private final PlaceholderView aiGhostPlaceholder;
 
@@ -85,7 +85,7 @@ public class AppShellView extends JPanel {
         JPanel trainNav = new JPanel(new MigLayout("insets 0, wrap 1, gapy 4, fillx", "[grow, fill]", ""));
         trainNav.setOpaque(false);
         addNavItem(trainNav, AppSection.ROOMS, VectorIcons.Kind.RUNNER, "Комнаты", true);
-        addNavItem(trainNav, AppSection.HISTORY, VectorIcons.Kind.HISTORY, "История", false);
+        addNavItem(trainNav, AppSection.HISTORY, VectorIcons.Kind.HISTORY, "История", true);
         addNavItem(trainNav, AppSection.AI_GHOST, VectorIcons.Kind.SPARK, "AI Ghost Runner", false);
         sidebar.add(trainNav, "growx");
 
@@ -183,10 +183,7 @@ public class AppShellView extends JPanel {
         activeRoomView = new ActiveRoomView();
         profileView = new ProfileView();
 
-        historyPlaceholder = new PlaceholderView(
-                "История тренировок",
-                "Здесь появится журнал завершённых забегов, темп по километрам, пульс и сравнение с друзьями.",
-                List.of("Экспорт в GPX / TCX", "График прогресса по неделям", "Повтор маршрута с AI Ghost"));
+        historyView = new HistoryView();
         friendsView = new FriendsView();
         aiGhostPlaceholder = new PlaceholderView(
                 "AI Ghost Runner",
@@ -196,7 +193,7 @@ public class AppShellView extends JPanel {
         contentPanel.add(UiFactory.scrollPane(roomsHubView), CARD_ROOMS_HUB);
         contentPanel.add(UiFactory.scrollPane(activeRoomView), CARD_ACTIVE_ROOM);
         contentPanel.add(UiFactory.scrollPane(profileView), CARD_PROFILE);
-        contentPanel.add(UiFactory.scrollPane(historyPlaceholder), CARD_HISTORY);
+        contentPanel.add(UiFactory.scrollPane(historyView), CARD_HISTORY);
         contentPanel.add(UiFactory.scrollPane(friendsView), CARD_FRIENDS);
         contentPanel.add(UiFactory.scrollPane(aiGhostPlaceholder), CARD_AI_GHOST);
 
@@ -229,6 +226,10 @@ public class AppShellView extends JPanel {
         return profileView;
     }
 
+    public HistoryView getHistoryView() {
+        return historyView;
+    }
+
     public FriendsView getFriendsView() {
         return friendsView;
     }
@@ -254,7 +255,7 @@ public class AppShellView extends JPanel {
             }
             case HISTORY -> {
                 pageTitleLabel.setText("История");
-                pageSubtitleLabel.setText("Функция в разработке");
+                pageSubtitleLabel.setText("Журнал завершённых тренировок и сохранённые маршруты");
                 contentLayout.show(contentPanel, CARD_HISTORY);
             }
             case FRIENDS -> {
@@ -340,7 +341,6 @@ public class AppShellView extends JPanel {
         roomsHubView.setOnNotImplemented(onNotImplemented);
         activeRoomView.setOnNotImplemented(onNotImplemented);
         profileView.setOnNotImplemented(onNotImplemented);
-        historyPlaceholder.setOnNotImplemented(onNotImplemented);
         aiGhostPlaceholder.setOnNotImplemented(onNotImplemented);
     }
 }

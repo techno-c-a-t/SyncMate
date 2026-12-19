@@ -17,6 +17,7 @@ public class JwtService {
 
     private static final String TOKEN_TYPE_CLAIM = "type";
     private static final String ACCESS_TOKEN_TYPE = "access";
+    private static final String OAUTH_STATE_TYPE = "oauth_state";
 
     private final SecretKey key;
     private final long accessExpirationMs;
@@ -40,6 +41,34 @@ public class JwtService {
                 .expiration(new Date(System.currentTimeMillis() + accessExpirationMs))
                 .signWith(key)
                 .compact();
+    }
+
+    public String generateOAuthStateToken(String redirectUri, String nonce) {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put(TOKEN_TYPE_CLAIM, OAUTH_STATE_TYPE);
+        claims.put("redirectUri", redirectUri);
+        claims.put("nonce", nonce);
+        return Jwts.builder()
+                .claims(claims)
+                .subject("google_oauth")
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 600_000L))
+                .signWith(key)
+                .compact();
+    }
+
+    public boolean isOAuthStateValid(String stateToken, String expectedRedirectUri) {
+        try {
+            Claims claims = extractAllClaims(stateToken);
+            String type = claims.get(TOKEN_TYPE_CLAIM, String.class);
+            String redirectUri = claims.get("redirectUri", String.class);
+            return OAUTH_STATE_TYPE.equals(type)
+                    && expectedRedirectUri != null
+                    && expectedRedirectUri.equals(redirectUri)
+                    && !claims.getExpiration().before(new Date());
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public long getAccessExpirationSeconds() {

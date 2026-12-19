@@ -63,6 +63,10 @@ public class SecurityConfig {
                                 "/api/v1/auth/login",
                                 "/api/v1/auth/refresh",
                                 "/api/v1/auth/logout",
+                                "/api/v1/auth/google/config",
+                                "/api/v1/auth/google/url",
+                                "/api/v1/auth/google/code",
+                                "/api/v1/auth/google",
                                 "/h2-console/**"
                         ).permitAll()
                         .anyRequest().authenticated()

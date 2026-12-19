@@ -20,6 +20,15 @@ const state = {
   friendRequests: { incoming: [], outgoing: [] },
   searchResults: [],
   chatMessages: [],
+  historyPage: 0,
+  historyTotalPages: 1,
+  historyHasNext: false,
+  historyItems: [],
+  historyTotals: { totalWorkouts: 0, totalDistanceMeters: 0, totalDurationSec: 0, totalCaloriesBurned: 0 },
+  historyDetail: null,
+  historySelectedUserId: null,
+  historyTrack: [],
+  googleConfig: { enabled: false, clientId: '', hasWebCodeFlow: false },
   ws: null,
   wsConnected: false,
   wsRoomId: null,
@@ -342,11 +351,13 @@ function updateShellChrome() {
 
   $('section-rooms-hub').hidden = state.section !== 'rooms' || inRoom;
   $('section-active-room').hidden = state.section !== 'rooms' || !inRoom;
+  $('section-history').hidden = state.section !== 'history';
   $('section-friends').hidden = state.section !== 'friends';
   $('section-profile').hidden = state.section !== 'profile';
 
   const titles = {
     rooms: inRoom ? [state.currentRoom.title || 'Тренировка', 'Активная комната в реальном времени'] : ['Комнаты', 'Создайте забег или присоединитесь по инвайт-коду'],
+    history: ['История тренировок', 'Завершённые пробежки, статистика и сохранённые маршруты'],
     friends: ['Друзья', 'Поиск бегунов и входящие заявки'],
     profile: ['Профиль и настройки', 'Данные бегуна, режим бета и загрузки']
   };
@@ -1066,6 +1077,201 @@ function renderProfile() {
   syncServerUrlInputs();
 }
 
+// --- History ---
+
+function formatDateTime(iso) {
+  if (!iso) return '—';
+  try {
+    return new Date(iso).toLocaleString('ru-RU', {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+  } catch {
+    return iso;
+  }
+}
+
+async function loadHistory() {
+  state.historyDetail = null;
+  $('history-list-view').hidden = false;
+  $('history-detail-view').hidden = true;
+  try {
+    const data = await api.getHistory(state.historyPage, 12);
+    state.historyItems = data.content || [];
+    state.historyTotalPages = Math.max(1, data.totalPages || 1);
+    state.historyHasNext = Boolean(data.hasNext);
+    state.historyTotals = data.totals || { totalWorkouts: 0, totalDistanceMeters: 0, totalDurationSec: 0, totalCaloriesBurned: 0 };
+    renderHistoryList();
+  } catch (err) {
+    showToast('История', err.message, true);
+  }
+}
+
+function renderHistoryList() {
+  const t = state.historyTotals;
+  $('hist-total-count').textContent = String(t.totalWorkouts ?? 0);
+  $('hist-total-dist').textContent = formatDistance(t.totalDistanceMeters || 0);
+  $('hist-total-dur').textContent = formatDuration(t.totalDurationSec || 0);
+  $('hist-total-cal').textContent = `${Math.round(t.totalCaloriesBurned || 0)} ккал`;
+
+  $('history-page-info').textContent = `Стр. ${state.historyPage + 1} / ${state.historyTotalPages}`;
+  $('history-prev-btn').disabled = state.historyPage <= 0;
+  $('history-next-btn').disabled = !state.historyHasNext;
+
+  const list = $('history-list');
+  list.replaceChildren();
+  if (state.historyItems.length === 0) {
+    list.append(el('p', 'muted-text', 'Завершённых тренировок с телеметрией пока нет.'));
+    return;
+  }
+
+  for (const item of state.historyItems) {
+    const card = el('div', 'list-row history-card');
+    const meta = el('div', 'list-row-meta');
+    const titleRow = el('div', 'badge-row');
+    titleRow.append(el('strong', '', item.title || `Тренировка #${item.roomId}`));
+    titleRow.append(el('span', item.roomMode === 'MARATHON' ? 'badge badge-warning' : 'badge badge-neutral',
+      item.roomMode === 'MARATHON' ? 'Марафон' : 'Обычный'));
+    if (item.participantCount > 1) {
+      titleRow.append(el('span', 'badge badge-accent', `#${item.myRank} из ${item.participantCount}`));
+    }
+    if (item.suspiciousActivity) {
+      titleRow.append(el('span', 'badge badge-danger', 'Анти-чит'));
+    }
+    meta.append(titleRow);
+
+    const summaryLine = `${formatDateTime(item.recordedAt)} • ${formatDistance(item.totalDistanceMeters)} • ${formatDuration(item.activeDurationSec)} • ${formatPace(item.avgSpeedMps)} • ${Math.round(item.caloriesBurned)} ккал`;
+    meta.append(el('div', 'muted-text', summaryLine));
+    card.append(meta);
+
+    const openBtn = el('button', 'btn btn--secondary btn--sm', 'Подробнее');
+    openBtn.type = 'button';
+    openBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openHistoryDetail(item.roomId);
+    });
+    card.addEventListener('click', () => openHistoryDetail(item.roomId));
+    card.append(openBtn);
+    list.append(card);
+  }
+}
+
+async function openHistoryDetail(roomId) {
+  try {
+    const detail = await api.getHistoryDetail(roomId);
+    state.historyDetail = detail;
+    state.historySelectedUserId = api.session?.userId ?? null;
+    state.historyTrack = detail.myTrack || [];
+    $('history-list-view').hidden = true;
+    $('history-detail-view').hidden = false;
+    renderHistoryDetail();
+    window.scrollTo(0, 0);
+  } catch (err) {
+    showToast('История', err.message, true);
+  }
+}
+
+function renderHistoryDetail() {
+  const detail = state.historyDetail;
+  if (!detail) return;
+  const s = detail.summary;
+  $('hist-detail-title').textContent = s.title || `Тренировка #${s.roomId}`;
+  const weather = s.weatherSummary ? ` • ${s.weatherSummary}${s.weatherTempC != null ? ` (${Math.round(s.weatherTempC)}°C)` : ''}` : '';
+  $('hist-detail-meta').textContent = `${formatDateTime(s.recordedAt)} • Код: ${s.inviteCode} • Место #${s.myRank} из ${s.participantCount}${weather}`;
+
+  const stats = $('hist-detail-stats');
+  stats.replaceChildren();
+  const tiles = [
+    ['Дистанция', formatDistance(s.totalDistanceMeters)],
+    ['Время', formatDuration(s.activeDurationSec)],
+    ['Ср. темп', formatPace(s.avgSpeedMps)],
+    ['Калории', `${Math.round(s.caloriesBurned)} ккал`],
+    ['Набор / сброс', `+${Math.round(s.elevationGainMeters)} / -${Math.round(s.elevationLossMeters)} м`],
+    ['Шаги', String(s.totalSteps || 0)]
+  ];
+  for (const [k, v] of tiles) {
+    const c = el('div', 'card kpi-card');
+    c.append(el('span', 'eyebrow', k), el('strong', 'kpi-value', v));
+    stats.append(c);
+  }
+
+  const partsList = $('hist-participants-list');
+  partsList.replaceChildren();
+  let selectedColor = '#22C55E';
+  let selectedName = 'Ваш трек';
+  for (const p of detail.participants || []) {
+    const isSelected = p.userId === state.historySelectedUserId;
+    if (isSelected) {
+      selectedColor = p.avatarColor || '#22C55E';
+      selectedName = p.displayName || p.username;
+    }
+    const row = el('div', 'list-row history-card');
+    if (isSelected) row.style.borderColor = selectedColor;
+    const av = el('div', 'avatar', `#${p.rank}`);
+    av.style.background = p.avatarColor || '#22C55E';
+    const meta = el('div', 'list-row-meta');
+    meta.append(el('div', 'user-name', `${p.displayName || p.username} (@${p.username})`));
+    meta.append(el('div', 'muted-text', `${formatDistance(p.totalDistanceMeters)} • ${formatDuration(p.activeDurationSec)} • ${Math.round(p.caloriesBurned)} ккал`));
+    const viewBtn = el('button', isSelected ? 'btn btn--primary btn--sm' : 'btn btn--secondary btn--sm', isSelected ? 'На карте' : 'Трек');
+    viewBtn.type = 'button';
+    const selectParticipant = async () => {
+      try {
+        state.historySelectedUserId = p.userId;
+        state.historyTrack = await api.getHistoryTrack(s.roomId, p.userId);
+        renderHistoryDetail();
+      } catch (e) {
+        showToast('Трек', e.message, true);
+      }
+    };
+    viewBtn.addEventListener('click', (e) => { e.stopPropagation(); selectParticipant(); });
+    row.addEventListener('click', selectParticipant);
+    row.append(av, meta, viewBtn);
+    partsList.append(row);
+  }
+
+  $('hist-track-owner').textContent = selectedName;
+  requestAnimationFrame(() => {
+    drawTrajectory($('history-track-canvas'), state.historyTrack, selectedColor);
+  });
+}
+
+// --- Google OAuth2 ---
+
+async function refreshGoogleAuthUi() {
+  try {
+    const cfg = await api.getGoogleAuthConfig();
+    state.googleConfig = cfg;
+    $('google-auth-block').hidden = !(cfg && cfg.enabled && cfg.hasWebCodeFlow);
+  } catch {
+    $('google-auth-block').hidden = true;
+  }
+}
+
+async function handleGoogleCallbackIfPresent() {
+  if (window.location.pathname !== '/oauth/google/callback') return false;
+  const params = new URLSearchParams(window.location.search);
+  const error = params.get('error');
+  const code = params.get('code');
+  const oauthState = params.get('state');
+  const redirectUri = `${window.location.origin}/oauth/google/callback`;
+  window.history.replaceState({}, '', '/');
+
+  if (error) {
+    showToast('Вход через Google', `Авторизация отменена (${error})`, true);
+    return false;
+  }
+  if (!code || !oauthState) return false;
+
+  try {
+    await api.loginWithGoogleCode(code, redirectUri, oauthState);
+    showToast('Вход через Google', 'Добро пожаловать в SyncMate!');
+    await onAuthenticated();
+    return true;
+  } catch (err) {
+    showToast('Вход через Google', err.message, true);
+    return false;
+  }
+}
+
 // --- Bootstrap & Event Wiring ---
 
 async function onAuthenticated() {
@@ -1094,6 +1300,20 @@ function bindEvents(drawerCtrl) {
     api.setBaseUrl($('auth-server-input').value);
     syncServerUrlInputs();
     runPing(false);
+    refreshGoogleAuthUi();
+  });
+
+  $('google-login-btn').addEventListener('click', async () => {
+    const btn = $('google-login-btn');
+    btn.disabled = true;
+    try {
+      const redirectUri = `${window.location.origin}/oauth/google/callback`;
+      const res = await api.getGoogleAuthUrl(redirectUri);
+      window.location.assign(res.authUrl);
+    } catch (err) {
+      btn.disabled = false;
+      showToast('Google OAuth2', err.message, true);
+    }
   });
 
   $('settings-apply-url-btn').addEventListener('click', () => {
@@ -1118,6 +1338,7 @@ function bindEvents(drawerCtrl) {
       drawerCtrl.closeDrawer();
       updateShellChrome();
       if (state.section === 'rooms' && !state.currentRoom) await loadHubData();
+      if (state.section === 'history') await loadHistory();
       if (state.section === 'friends') await loadSocialData();
       if (state.section === 'profile') {
         state.profile = await api.getMyProfile().catch(() => state.profile);
@@ -1357,6 +1578,21 @@ function bindEvents(drawerCtrl) {
     if (e.isComposing) return;
   });
 
+  // History
+  $('history-refresh-btn').addEventListener('click', () => loadHistory());
+  $('history-prev-btn').addEventListener('click', () => {
+    if (state.historyPage > 0) { state.historyPage--; loadHistory(); }
+  });
+  $('history-next-btn').addEventListener('click', () => {
+    if (state.historyHasNext) { state.historyPage++; loadHistory(); }
+  });
+  $('hist-back-btn').addEventListener('click', () => {
+    state.historyDetail = null;
+    $('history-detail-view').hidden = true;
+    $('history-list-view').hidden = false;
+    window.scrollTo(0, 0);
+  });
+
   // Friends
   $('friend-search-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1388,18 +1624,25 @@ function bindEvents(drawerCtrl) {
 
   window.addEventListener('resize', () => {
     if (state.currentRoom && state.roomTab === 'tracks') renderTelemetryCards();
+    if (state.section === 'history' && state.historyDetail) renderHistoryDetail();
   });
 }
 
 // Init
-syncServerUrlInputs();
-setupAuthForm();
-const drawerCtrl = setupMobileDrawer();
-bindEvents(drawerCtrl);
-runPing(false, { silent: true });
+(async function boot() {
+  syncServerUrlInputs();
+  setupAuthForm();
+  const drawerCtrl = setupMobileDrawer();
+  bindEvents(drawerCtrl);
+  runPing(false, { silent: true });
+  refreshGoogleAuthUi();
 
-if (api.session?.accessToken) {
-  onAuthenticated();
-} else {
-  updateShellChrome();
-}
+  const handledOAuth = await handleGoogleCallbackIfPresent();
+  if (handledOAuth) return;
+
+  if (api.session?.accessToken) {
+    onAuthenticated();
+  } else {
+    updateShellChrome();
+  }
+})();

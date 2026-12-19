@@ -7,18 +7,31 @@ import com.syncmate.client.model.RoomData;
 import com.syncmate.client.model.UserSession;
 import com.syncmate.client.network.ApiClient;
 import com.syncmate.client.network.ApiContracts.AuthPingResponse;
+import com.syncmate.client.network.ApiContracts.GoogleAuthUrlResponse;
+import com.syncmate.client.network.ApiContracts.GoogleConfigResponse;
 import com.syncmate.client.network.ApiContracts.PingResponse;
 import com.syncmate.client.theme.ToastOverlay;
 import com.syncmate.client.view.AppShellView;
 import com.syncmate.client.view.AuthView;
 import com.syncmate.client.view.MainFrame;
 import com.syncmate.client.view.ProfileView;
+import com.sun.net.httpserver.HttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.SwingUtilities;
+import java.awt.Desktop;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 
 public class AuthController {
 
@@ -52,6 +65,7 @@ public class AuthController {
         authView.setOnLogin(this::handleLogin);
         authView.setOnRegister(this::handleRegister);
         authView.setOnPing(this::handlePing);
+        authView.setOnGoogleLogin(this::handleGoogleLogin);
 
         AppShellView shellView = mainFrame.getShellView();
         shellView.setOnLogout(this::handleLogout);
@@ -106,8 +120,16 @@ public class AuthController {
                 PingResponse response = apiClient.ping();
                 long latencyMs = (System.nanoTime() - startNanos) / 1_000_000L;
                 PingStatus status = new PingStatus(true, model.isAuthenticated(), latencyMs, response.status());
+                boolean googleOk = false;
+                try {
+                    GoogleConfigResponse gCfg = apiClient.getGoogleAuthConfig();
+                    googleOk = gCfg != null && gCfg.enabled() && gCfg.hasWebCodeFlow();
+                } catch (Exception ignored) {
+                }
+                boolean finalGoogleOk = googleOk;
                 SwingUtilities.invokeLater(() -> {
                     model.setPingStatus(status);
+                    mainFrame.getAuthView().setGoogleAuthAvailable(finalGoogleOk);
                     mainFrame.showToast("Сервер доступен", "Пинг OK (" + latencyMs + " мс)", ToastOverlay.Type.SUCCESS);
                 });
                 log.info("[AUTH] Ping succeeded in {} ms", latencyMs);
@@ -157,6 +179,82 @@ public class AuthController {
                 log.warn("[AUTH] Registration failed for {}: {}", username, ex.getMessage());
             }
         });
+    }
+
+    private void handleGoogleLogin() {
+        model.setServerBaseUrl(mainFrame.getAuthView().getServerUrl());
+        mainFrame.getAuthView().setLoading(true);
+        executor.submit(() -> {
+            HttpServer callbackServer = null;
+            try {
+                callbackServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                int port = callbackServer.getAddress().getPort();
+                String redirectUri = "http://127.0.0.1:" + port + "/callback";
+                GoogleAuthUrlResponse urlRes = apiClient.getGoogleAuthUrl(redirectUri);
+
+                CompletableFuture<Map<String, String>> codeFuture = new CompletableFuture<>();
+                callbackServer.createContext("/callback", exchange -> {
+                    Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+                    String html = "<html><body style='font-family:sans-serif;background:#0b101b;color:#f1f5f9;padding:32px'>"
+                            + "<h2>SyncMate</h2><p>Авторизация через Google завершена. Можно вернуться в приложение.</p>"
+                            + "</body></html>";
+                    byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    try (OutputStream os = exchange.getResponseBody()) {
+                        os.write(bytes);
+                    }
+                    codeFuture.complete(params);
+                });
+                callbackServer.start();
+
+                if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                    throw new IllegalStateException("Системный браузер недоступен для OAuth2");
+                }
+                Desktop.getDesktop().browse(URI.create(urlRes.authUrl()));
+
+                Map<String, String> callbackParams = codeFuture.get(120, TimeUnit.SECONDS);
+                String err = callbackParams.get("error");
+                if (err != null && !err.isBlank()) {
+                    throw new IllegalStateException("Вход через Google отменён (" + err + ")");
+                }
+                String code = callbackParams.get("code");
+                String state = callbackParams.get("state");
+                if (code == null || code.isBlank() || state == null || state.isBlank()) {
+                    throw new IllegalStateException("Google не вернул authorization code");
+                }
+
+                UserSession session = apiClient.loginWithGoogleCode(code, redirectUri, state);
+                completeAuthentication(session);
+                log.info("[AUTH] Google login succeeded for {}", session.username());
+            } catch (Exception ex) {
+                SwingUtilities.invokeLater(() -> {
+                    mainFrame.getAuthView().setLoading(false);
+                    mainFrame.showToast("Вход через Google", ex.getMessage(), ToastOverlay.Type.ERROR);
+                });
+                log.warn("[AUTH] Google login failed: {}", ex.getMessage());
+            } finally {
+                if (callbackServer != null) {
+                    callbackServer.stop(0);
+                }
+            }
+        });
+    }
+
+    private static Map<String, String> parseQuery(String rawQuery) {
+        Map<String, String> map = new HashMap<>();
+        if (rawQuery == null || rawQuery.isBlank()) {
+            return map;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8);
+                String v = URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                map.put(k, v);
+            }
+        }
+        return map;
     }
 
     private void completeAuthentication(UserSession session) {

@@ -13,6 +13,7 @@ internal object PreviewNoOpActions : SyncMateActions {
     override fun onAuthPing() = Unit
     override fun onLogin(username: String, password: String) = Unit
     override fun onRegister(username: String, password: String) = Unit
+    override fun onStartGoogleLogin() = Unit
     override fun onRefreshSession() = Unit
     override fun onLogout() = Unit
     override fun onLogoutAll() = Unit
@@ -68,4 +69,8 @@ internal object PreviewNoOpActions : SyncMateActions {
         favoriteActivity: String,
         weightKg: Double
     ) = Unit
+    override fun onLoadHistory(page: Int) = Unit
+    override fun onOpenHistoryDetail(roomId: Long) = Unit
+    override fun onCloseHistoryDetail() = Unit
+    override fun onSelectHistoryTrack(roomId: Long, userId: Long) = Unit
 }

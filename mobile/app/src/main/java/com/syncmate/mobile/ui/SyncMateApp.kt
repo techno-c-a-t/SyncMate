@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Badge
@@ -54,6 +55,7 @@ import com.syncmate.mobile.ui.components.ToastBanner
 import com.syncmate.mobile.ui.screens.ActiveRoomScreen
 import com.syncmate.mobile.ui.screens.AuthScreen
 import com.syncmate.mobile.ui.screens.FriendsScreen
+import com.syncmate.mobile.ui.screens.HistoryScreen
 import com.syncmate.mobile.ui.screens.ProfileScreen
 import com.syncmate.mobile.ui.screens.RoomsHubScreen
 import com.syncmate.mobile.ui.theme.Accent
@@ -101,6 +103,7 @@ fun SyncMateApp(
         } else {
             val sectionTitle = when (uiState.activeSection) {
                 MobileSection.ROOMS -> if (uiState.currentRoom != null) "Тренировка" else "Комнаты"
+                MobileSection.HISTORY -> "История"
                 MobileSection.FRIENDS -> "Друзья"
                 MobileSection.PROFILE -> "Профиль"
             }
@@ -165,6 +168,25 @@ fun SyncMateApp(
                                     }
                                 },
                                 label = { Text("Комнаты") },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Accent,
+                                    selectedTextColor = Accent,
+                                    indicatorColor = AccentSoft,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary
+                                )
+                            )
+
+                            NavigationBarItem(
+                                selected = uiState.activeSection == MobileSection.HISTORY,
+                                onClick = { actions.onSelectSection(MobileSection.HISTORY) },
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Default.History,
+                                        contentDescription = "История"
+                                    )
+                                },
+                                label = { Text("История") },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = Accent,
                                     selectedTextColor = Accent,
@@ -252,6 +274,11 @@ fun SyncMateApp(
                                 )
                             }
                         }
+                        MobileSection.HISTORY -> HistoryScreen(
+                            uiState = uiState,
+                            actions = actions,
+                            modifier = Modifier.fillMaxSize()
+                        )
                         MobileSection.FRIENDS -> FriendsScreen(
                             uiState = uiState,
                             actions = actions,

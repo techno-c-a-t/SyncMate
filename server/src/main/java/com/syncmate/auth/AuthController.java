@@ -5,6 +5,10 @@ import com.syncmate.auth.dto.LoginRequest;
 import com.syncmate.auth.dto.LogoutRequest;
 import com.syncmate.auth.dto.RefreshRequest;
 import com.syncmate.auth.dto.RegisterRequest;
+import com.syncmate.auth.google.dto.GoogleAuthUrlResponse;
+import com.syncmate.auth.google.dto.GoogleCodeLoginRequest;
+import com.syncmate.auth.google.dto.GoogleConfigResponse;
+import com.syncmate.auth.google.dto.GoogleIdTokenRequest;
 import com.syncmate.auth.security.UserPrincipal;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -50,5 +54,25 @@ public class AuthController {
     public ResponseEntity<Void> logoutAll(@AuthenticationPrincipal UserPrincipal principal) {
         authService.logoutAll(principal.getId());
         return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/google/config")
+    public ResponseEntity<GoogleConfigResponse> googleConfig() {
+        return ResponseEntity.ok(authService.getGoogleConfig());
+    }
+
+    @GetMapping("/google/url")
+    public ResponseEntity<GoogleAuthUrlResponse> googleAuthUrl(@RequestParam("redirectUri") String redirectUri) {
+        return ResponseEntity.ok(authService.createGoogleAuthUrl(redirectUri));
+    }
+
+    @PostMapping("/google/code")
+    public ResponseEntity<AuthResponse> loginWithGoogleCode(@Valid @RequestBody GoogleCodeLoginRequest request) {
+        return ResponseEntity.ok(authService.loginWithGoogleCode(request));
+    }
+
+    @PostMapping("/google")
+    public ResponseEntity<AuthResponse> loginWithGoogleIdToken(@Valid @RequestBody GoogleIdTokenRequest request) {
+        return ResponseEntity.ok(authService.loginWithGoogleIdToken(request));
     }
 }

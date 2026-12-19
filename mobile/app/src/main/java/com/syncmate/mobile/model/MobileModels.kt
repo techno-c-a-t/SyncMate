@@ -2,6 +2,7 @@ package com.syncmate.mobile.model
 
 enum class MobileSection {
     ROOMS,
+    HISTORY,
     FRIENDS,
     PROFILE
 }
@@ -228,4 +229,82 @@ data class ToastMessage(
     val title: String,
     val body: String,
     val isError: Boolean = false
+)
+
+data class GoogleAuthConfig(
+    val enabled: Boolean = false,
+    val clientId: String = "",
+    val hasWebCodeFlow: Boolean = false
+)
+
+data class HistoryTotals(
+    val totalWorkouts: Long = 0L,
+    val totalDistanceMeters: Double = 0.0,
+    val totalDurationSec: Long = 0L,
+    val totalCaloriesBurned: Double = 0.0
+)
+
+data class WorkoutHistorySummary(
+    val roomId: Long,
+    val title: String,
+    val inviteCode: String,
+    val roomStatus: String,
+    val roomMode: RoomMode = RoomMode.NORMAL,
+    val goalType: GoalType = GoalType.NONE,
+    val goalValue: Double? = null,
+    val startedAt: String? = null,
+    val finishedAt: String? = null,
+    val recordedAt: String? = null,
+    val totalDistanceMeters: Double = 0.0,
+    val activeDurationSec: Long = 0L,
+    val avgSpeedMps: Double = 0.0,
+    val elevationGainMeters: Double = 0.0,
+    val elevationLossMeters: Double = 0.0,
+    val caloriesBurned: Double = 0.0,
+    val totalSteps: Int = 0,
+    val cadenceSpm: Int = 0,
+    val lastHeartRate: Int? = null,
+    val personalFinished: Boolean = false,
+    val finishReason: String = "",
+    val weatherTempC: Float? = null,
+    val weatherSummary: String = "",
+    val suspiciousActivity: Boolean = false,
+    val participantCount: Int = 1,
+    val myRank: Int = 1
+)
+
+data class HistoryPage(
+    val content: List<WorkoutHistorySummary> = emptyList(),
+    val page: Int = 0,
+    val size: Int = 12,
+    val totalElements: Long = 0L,
+    val totalPages: Int = 1,
+    val hasNext: Boolean = false,
+    val totals: HistoryTotals = HistoryTotals()
+)
+
+data class WorkoutHistoryParticipant(
+    val userId: Long,
+    val username: String,
+    val displayName: String? = null,
+    val avatarColor: String = "#22C55E",
+    val rank: Int = 1,
+    val totalDistanceMeters: Double = 0.0,
+    val activeDurationSec: Long = 0L,
+    val avgSpeedMps: Double = 0.0,
+    val elevationGainMeters: Double = 0.0,
+    val caloriesBurned: Double = 0.0,
+    val totalSteps: Int = 0,
+    val lastHeartRate: Int? = null,
+    val personalFinished: Boolean = false,
+    val finishReason: String = "",
+    val suspiciousActivity: Boolean = false
+) {
+    fun effectiveName(): String = displayName?.takeIf { it.isNotBlank() } ?: username
+}
+
+data class WorkoutHistoryDetail(
+    val summary: WorkoutHistorySummary,
+    val participants: List<WorkoutHistoryParticipant> = emptyList(),
+    val myTrack: List<TrackPoint> = emptyList()
 )

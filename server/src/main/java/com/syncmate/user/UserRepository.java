@@ -11,6 +11,8 @@ import java.util.Optional;
 public interface UserRepository extends JpaRepository<User, Long> {
     Optional<User> findByUsername(String username);
     boolean existsByUsername(String username);
+    Optional<User> findByGoogleSub(String googleSub);
+    Optional<User> findByEmailIgnoreCase(String email);
 
     @Query("SELECT u FROM User u WHERE u.id <> :excludeUserId AND " +
            "(LOWER(u.username) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '\\' OR " +

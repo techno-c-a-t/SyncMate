@@ -2,7 +2,9 @@ package com.syncmate.mobile.viewmodel
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -13,6 +15,7 @@ import com.syncmate.mobile.model.ChatMessageData
 import com.syncmate.mobile.model.FriendRequestsData
 import com.syncmate.mobile.model.GeoMode
 import com.syncmate.mobile.model.GoalType
+import com.syncmate.mobile.model.HistoryTotals
 import com.syncmate.mobile.model.MobileSection
 import com.syncmate.mobile.model.PingStatus
 import com.syncmate.mobile.model.RoomData
@@ -44,6 +47,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 
 class SyncMateViewModel(application: Application) : AndroidViewModel(application), SyncMateActions {
 
@@ -210,7 +220,13 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         runAction(showLoading = true) {
             try {
                 val status = withContext(Dispatchers.IO) { api.ping() }
-                _uiState.update { it.copy(pingStatus = status) }
+                val gCfg = withContext(Dispatchers.IO) { runCatching { api.getGoogleAuthConfig() }.getOrNull() }
+                _uiState.update {
+                    it.copy(
+                        pingStatus = status,
+                        googleAuthEnabled = gCfg?.enabled == true && gCfg.hasWebCodeFlow
+                    )
+                }
             } catch (e: Exception) {
                 val msg = formatError(e)
                 _uiState.update {
@@ -278,6 +294,69 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    override fun onStartGoogleLogin() {
+        runAction(showLoading = true) {
+            val session = withContext(Dispatchers.IO) {
+                val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+                socket.soTimeout = 120_000
+                socket.use { srv ->
+                    val redirectUri = "http://127.0.0.1:${srv.localPort}/callback"
+                    val (authUrl, _) = api.getGoogleAuthUrl(redirectUri)
+
+                    withContext(Dispatchers.Main) {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        appContext.startActivity(intent)
+                    }
+
+                    val params = withTimeoutOrNull(120_000L) {
+                        srv.accept().use { client ->
+                            val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+                            val reqLine = reader.readLine() ?: ""
+                            val path = reqLine.split(" ").getOrNull(1) ?: ""
+                            val query = path.substringAfter("?", "")
+                            val parsed = parseOAuthQuery(query)
+                            val body = "<html><body style='font-family:sans-serif;background:#0b101b;color:#f1f5f9;padding:32px'>" +
+                                "<h2>SyncMate</h2><p>Авторизация через Google завершена. Вернитесь в приложение.</p></body></html>"
+                            val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
+                            val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+                            val out = client.getOutputStream()
+                            out.write(resp.toByteArray(StandardCharsets.UTF_8))
+                            out.write(bodyBytes)
+                            out.flush()
+                            parsed
+                        }
+                    } ?: throw IllegalStateException("Время ожидания ответа от Google истекло")
+
+                    val err = params["error"]
+                    if (!err.isNullOrBlank()) {
+                        throw IllegalStateException("Вход через Google отменён ($err)")
+                    }
+                    val code = params["code"] ?: throw IllegalStateException("Google не вернул code")
+                    val state = params["state"] ?: throw IllegalStateException("Google не вернул state")
+                    api.loginWithGoogleCode(code, redirectUri, state)
+                }
+            }
+            _uiState.update { it.copy(session = session) }
+            showToast("Вход через Google", "Добро пожаловать, ${session.username}")
+            bootstrapAfterAuth()
+        }
+    }
+
+    private fun parseOAuthQuery(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val result = mutableMapOf<String, String>()
+        for (pair in raw.split("&")) {
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val k = URLDecoder.decode(pair.substring(0, eq), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+                result[k] = v
+            }
+        }
+        return result
+    }
+
     override fun onRefreshSession() {
         runAction(showLoading = true) {
             val refreshed = withContext(Dispatchers.IO) { api.refresh() }
@@ -315,6 +394,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.session == null) return
         when (section) {
             MobileSection.FRIENDS -> onRefreshSocial()
+            MobileSection.HISTORY -> {
+                _uiState.update { it.copy(historyDetail = null) }
+                onLoadHistory(0)
+            }
             MobileSection.ROOMS -> {
                 if (_uiState.value.currentRoom == null) {
                     onLoadPublicRooms(_uiState.value.publicRoomsPage, _uiState.value.publicSearchQuery)
@@ -898,6 +981,58 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
             }
             _uiState.update { it.copy(profile = updated) }
             showToast("Профиль сохранён", "Изменения применены")
+        }
+    }
+
+    // --- History ---
+
+    override fun onLoadHistory(page: Int) {
+        if (_uiState.value.session == null) return
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { api.getHistory(page.coerceAtLeast(0), 12) }
+                _uiState.update {
+                    it.copy(
+                        historyItems = res.content,
+                        historyPage = res.page,
+                        historyTotalPages = res.totalPages.coerceAtLeast(1),
+                        historyHasNext = res.hasNext,
+                        historyTotals = res.totals,
+                        historyDetail = null
+                    )
+                }
+            } catch (e: Exception) {
+                showToast("История", formatError(e), isError = true)
+            }
+        }
+    }
+
+    override fun onOpenHistoryDetail(roomId: Long) {
+        runAction(showLoading = true) {
+            val detail = withContext(Dispatchers.IO) { api.getHistoryDetail(roomId) }
+            val myId = _uiState.value.session?.userId
+            _uiState.update {
+                it.copy(
+                    historyDetail = detail,
+                    historySelectedUserId = myId,
+                    historyTrack = detail.myTrack
+                )
+            }
+        }
+    }
+
+    override fun onCloseHistoryDetail() {
+        _uiState.update { it.copy(historyDetail = null, historyTrack = emptyList()) }
+    }
+
+    override fun onSelectHistoryTrack(roomId: Long, userId: Long) {
+        viewModelScope.launch {
+            try {
+                val pts = withContext(Dispatchers.IO) { api.getHistoryTrack(roomId, userId) }
+                _uiState.update { it.copy(historySelectedUserId = userId, historyTrack = pts) }
+            } catch (e: Exception) {
+                showToast("Трек", formatError(e), isError = true)
+            }
         }
     }
 

@@ -40,6 +40,17 @@ data class SyncMateUiState(
     val searchResults: List<UserSummary> = emptyList(),
     val incomingInvites: List<RoomInviteData> = emptyList(),
 
+    // History & Google OAuth2
+    val googleAuthEnabled: Boolean = false,
+    val historyItems: List<WorkoutHistorySummary> = emptyList(),
+    val historyPage: Int = 0,
+    val historyTotalPages: Int = 1,
+    val historyHasNext: Boolean = false,
+    val historyTotals: HistoryTotals = HistoryTotals(),
+    val historyDetail: WorkoutHistoryDetail? = null,
+    val historySelectedUserId: Long? = null,
+    val historyTrack: List<TrackPoint> = emptyList(),
+
     // Feedback
     val toast: ToastMessage? = null
 )
@@ -52,6 +63,7 @@ interface SyncMateActions {
     fun onAuthPing()
     fun onLogin(username: String, password: String)
     fun onRegister(username: String, password: String)
+    fun onStartGoogleLogin()
     fun onRefreshSession()
     fun onLogout()
     fun onLogoutAll()
@@ -117,4 +129,10 @@ interface SyncMateActions {
         favoriteActivity: String,
         weightKg: Double = 70.0
     )
+
+    // History
+    fun onLoadHistory(page: Int = 0)
+    fun onOpenHistoryDetail(roomId: Long)
+    fun onCloseHistoryDetail()
+    fun onSelectHistoryTrack(roomId: Long, userId: Long)
 }

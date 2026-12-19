@@ -64,6 +64,37 @@ public class ApiClient {
         return session;
     }
 
+    public GoogleConfigResponse getGoogleAuthConfig() {
+        return send("GET", "/auth/google/config", null, false, GoogleConfigResponse.class);
+    }
+
+    public GoogleAuthUrlResponse getGoogleAuthUrl(String redirectUri) {
+        String encoded = URLEncoder.encode(redirectUri, StandardCharsets.UTF_8);
+        return send("GET", "/auth/google/url?redirectUri=" + encoded, null, false, GoogleAuthUrlResponse.class);
+    }
+
+    public UserSession loginWithGoogleCode(String code, String redirectUri, String state) {
+        AuthResponse response = send("POST", "/auth/google/code",
+                new GoogleCodeLoginRequest(code, redirectUri, state), false, AuthResponse.class);
+        UserSession session = toSession(response);
+        model.setSession(session);
+        return session;
+    }
+
+    public HistoryPageResponse getHistory(int page, int size) {
+        return send("GET", "/history?page=" + page + "&size=" + size, null, true, HistoryPageResponse.class);
+    }
+
+    public WorkoutHistoryDetailDto getHistoryDetail(Long roomId) {
+        return send("GET", "/history/" + roomId, null, true, WorkoutHistoryDetailDto.class);
+    }
+
+    public List<TrackCoordDto> getHistoryTrack(Long roomId, Long userId) {
+        String suffix = userId != null ? "?userId=" + userId : "";
+        TrackCoordDto[] arr = send("GET", "/history/" + roomId + "/track" + suffix, null, true, TrackCoordDto[].class);
+        return arr != null ? List.of(arr) : List.of();
+    }
+
     public UserSession refresh() {
         UserSession current = model.getSession();
         if (current == null || current.refreshToken() == null || current.refreshToken().isBlank()) {

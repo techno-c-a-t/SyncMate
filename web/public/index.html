@@ -114,6 +114,20 @@
             Войти в SyncMate
           </button>
 
+          <div id="google-auth-block" class="oauth-block" hidden>
+            <div class="oauth-divider"><span>или</span></div>
+            <button type="button" id="google-login-btn" class="btn btn--google btn--full">
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#EA4335" d="M12 5.04c1.64 0 3.12.56 4.28 1.66l3.2-3.2C17.52 1.68 14.96.6 12 .6 7.56.6 3.74 3.15 1.88 6.87l3.73 2.9C6.49 7.11 9.02 5.04 12 5.04z"/>
+                <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.74-2.4 3.59l3.7 2.87c2.16-1.99 3.72-4.93 3.72-8.7z"/>
+                <path fill="#FBBC05" d="M5.61 14.23A7.22 7.22 0 0 1 5.23 12c0-.77.14-1.52.38-2.23l-3.73-2.9A11.4 11.4 0 0 0 .6 12c0 1.84.44 3.58 1.28 5.13l3.73-2.9z"/>
+                <path fill="#34A853" d="M12 23.4c3.08 0 5.67-1.02 7.56-2.77l-3.7-2.87c-1.02.69-2.33 1.1-3.86 1.1-2.98 0-5.51-2.01-6.39-4.73l-3.73 2.9C3.74 20.85 7.56 23.4 12 23.4z"/>
+              </svg>
+              <span>Войти через Google</span>
+            </button>
+            <p class="muted-text oauth-hint">Работает одновременно для входа и регистрации нового аккаунта</p>
+          </div>
+
           <details class="advanced-server">
             <summary>Настроить адрес сервера вручную</summary>
             <div class="advanced-server-body">
@@ -153,6 +167,9 @@
         <button type="button" class="nav-item is-active" data-section="rooms">
           <span>Комнаты</span>
           <span id="nav-badge-rooms" class="nav-dot" hidden></span>
+        </button>
+        <button type="button" class="nav-item" data-section="history">
+          <span>История</span>
         </button>
         <button type="button" class="nav-item" data-section="friends">
           <span>Друзья</span>
@@ -196,6 +213,7 @@
           </div>
           <ul class="drawer-list">
             <li><button type="button" class="nav-item is-active" data-section="rooms">Комнаты</button></li>
+            <li><button type="button" class="nav-item" data-section="history">История</button></li>
             <li><button type="button" class="nav-item" data-section="friends">Друзья</button></li>
             <li><button type="button" class="nav-item" data-section="profile">Профиль и загрузки</button></li>
           </ul>
@@ -389,6 +407,75 @@
               </div>
               <div id="room-banned-list" class="stack-list"></div>
             </article>
+          </div>
+        </section>
+
+        <!-- SECTION: HISTORY -->
+        <section id="section-history" class="view-section" hidden>
+          <div id="history-list-view" class="stack-col">
+            <div class="kpi-strip">
+              <div class="card kpi-card">
+                <span class="eyebrow">Тренировок</span>
+                <strong id="hist-total-count" class="kpi-value">0</strong>
+              </div>
+              <div class="card kpi-card">
+                <span class="eyebrow">Дистанция</span>
+                <strong id="hist-total-dist" class="kpi-value">0 м</strong>
+              </div>
+              <div class="card kpi-card">
+                <span class="eyebrow">Время в пути</span>
+                <strong id="hist-total-dur" class="kpi-value">00:00</strong>
+              </div>
+              <div class="card kpi-card">
+                <span class="eyebrow">Калории</span>
+                <strong id="hist-total-cal" class="kpi-value">0 ккал</strong>
+              </div>
+            </div>
+
+            <article class="card">
+              <div class="card-header card-header--wrap">
+                <h2 class="card-title">Журнал тренировок</h2>
+                <button type="button" id="history-refresh-btn" class="btn btn--secondary btn--sm">Обновить</button>
+              </div>
+              <div id="history-list" class="stack-list"></div>
+              <div class="pager">
+                <button type="button" id="history-prev-btn" class="btn btn--secondary btn--sm">Назад</button>
+                <span id="history-page-info" class="muted-text mono">Стр. 1 / 1</span>
+                <button type="button" id="history-next-btn" class="btn btn--secondary btn--sm">Вперёд</button>
+              </div>
+            </article>
+          </div>
+
+          <div id="history-detail-view" class="stack-col" hidden>
+            <article class="card">
+              <div class="card-header card-header--wrap">
+                <div>
+                  <h2 id="hist-detail-title" class="card-title">Тренировка</h2>
+                  <p id="hist-detail-meta" class="muted-text"></p>
+                </div>
+                <button type="button" id="hist-back-btn" class="btn btn--secondary btn--sm">← К списку</button>
+              </div>
+              <div id="hist-detail-stats" class="kpi-strip"></div>
+            </article>
+
+            <div class="hub-grid">
+              <article class="card">
+                <div class="card-header card-header--wrap">
+                  <h3 class="card-title">Траектория маршрута</h3>
+                  <span id="hist-track-owner" class="badge badge-neutral">Ваш трек</span>
+                </div>
+                <div class="history-canvas-wrap">
+                  <canvas id="history-track-canvas" width="480" height="240"></canvas>
+                </div>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <h3 class="card-title">Итоги участников</h3>
+                </div>
+                <div id="hist-participants-list" class="stack-list"></div>
+              </article>
+            </div>
           </div>
         </section>
 

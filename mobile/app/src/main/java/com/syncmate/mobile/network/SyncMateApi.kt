@@ -7,6 +7,9 @@ import com.syncmate.mobile.model.FriendData
 import com.syncmate.mobile.model.FriendRequestData
 import com.syncmate.mobile.model.FriendRequestsData
 import com.syncmate.mobile.model.GoalType
+import com.syncmate.mobile.model.GoogleAuthConfig
+import com.syncmate.mobile.model.HistoryPage
+import com.syncmate.mobile.model.HistoryTotals
 import com.syncmate.mobile.model.PingStatus
 import com.syncmate.mobile.model.PublicRoomsPage
 import com.syncmate.mobile.model.RoomData
@@ -14,9 +17,13 @@ import com.syncmate.mobile.model.RoomInviteData
 import com.syncmate.mobile.model.RoomMember
 import com.syncmate.mobile.model.RoomMode
 import com.syncmate.mobile.model.RoomStatus
+import com.syncmate.mobile.model.TrackPoint
 import com.syncmate.mobile.model.UserProfile
 import com.syncmate.mobile.model.UserSession
 import com.syncmate.mobile.model.UserSummary
+import com.syncmate.mobile.model.WorkoutHistoryDetail
+import com.syncmate.mobile.model.WorkoutHistoryParticipant
+import com.syncmate.mobile.model.WorkoutHistorySummary
 import com.syncmate.telemetry.proto.RoomSnapshotProto
 import com.syncmate.telemetry.proto.TelemetryAckProto
 import com.syncmate.telemetry.proto.TelemetryBatchProto
@@ -123,6 +130,73 @@ class SyncMateApi(
         val newSession = dto.toModel()
         setSession(newSession)
         return newSession
+    }
+
+    fun getGoogleAuthConfig(): GoogleAuthConfig {
+        val dto = sendJson("GET", "/auth/google/config", null, authenticated = false, GoogleConfigResponseDto::class.java)
+        return GoogleAuthConfig(
+            enabled = dto?.enabled ?: false,
+            clientId = dto?.clientId ?: "",
+            hasWebCodeFlow = dto?.hasWebCodeFlow ?: false
+        )
+    }
+
+    fun getGoogleAuthUrl(redirectUri: String): Pair<String, String> {
+        val dto = sendJson(
+            "GET",
+            "/auth/google/url?redirectUri=${encodeQuery(redirectUri)}",
+            null,
+            authenticated = false,
+            GoogleAuthUrlResponseDto::class.java
+        ) ?: throw ApiException(500, "EMPTY_RESPONSE", "Пустой ответ при получении Google OAuth URL")
+        return (dto.authUrl ?: "") to (dto.state ?: "")
+    }
+
+    fun loginWithGoogleCode(code: String, redirectUri: String, state: String): UserSession {
+        val dto = sendJson(
+            "POST",
+            "/auth/google/code",
+            GoogleCodeLoginRequestDto(code, redirectUri, state),
+            authenticated = false,
+            AuthResponseDto::class.java
+        ) ?: throw ApiException(500, "EMPTY_RESPONSE", "Пустой ответ при входе через Google")
+        val newSession = dto.toModel()
+        setSession(newSession)
+        return newSession
+    }
+
+    fun getHistory(page: Int = 0, size: Int = 12): HistoryPage {
+        val dto = sendJson(
+            "GET",
+            "/history?page=$page&size=$size",
+            null,
+            authenticated = true,
+            HistoryPageResponseDto::class.java
+        ) ?: return HistoryPage()
+        return dto.toModel()
+    }
+
+    fun getHistoryDetail(roomId: Long): WorkoutHistoryDetail {
+        val dto = sendJson(
+            "GET",
+            "/history/$roomId",
+            null,
+            authenticated = true,
+            WorkoutHistoryDetailDto::class.java
+        ) ?: throw ApiException(500, "EMPTY_RESPONSE", "Пустой ответ деталей тренировки")
+        return dto.toModel()
+    }
+
+    fun getHistoryTrack(roomId: Long, userId: Long? = null): List<TrackPoint> {
+        val suffix = userId?.let { "?userId=$it" } ?: ""
+        val arr = sendJson(
+            "GET",
+            "/history/$roomId/track$suffix",
+            null,
+            authenticated = true,
+            Array<TrackCoordDto>::class.java
+        ) ?: emptyArray()
+        return arr.map { TrackPoint(it.lat ?: 0.0, it.lon ?: 0.0, it.timestampMs ?: 0L, it.altitudeM) }
     }
 
     fun refresh(): UserSession {
@@ -1044,4 +1118,149 @@ class SyncMateApi(
         val message: String?,
         val timestamp: String?
     )
+
+    private data class GoogleConfigResponseDto(val enabled: Boolean?, val clientId: String?, val hasWebCodeFlow: Boolean?)
+    private data class GoogleAuthUrlResponseDto(val authUrl: String?, val state: String?)
+    private data class GoogleCodeLoginRequestDto(val code: String, val redirectUri: String, val state: String)
+    private data class TrackCoordDto(val lat: Double?, val lon: Double?, val timestampMs: Long?, val altitudeM: Float?)
+
+    private data class HistoryTotalsDto(
+        val totalWorkouts: Long?,
+        val totalDistanceMeters: Double?,
+        val totalDurationSec: Long?,
+        val totalCaloriesBurned: Double?
+    ) {
+        fun toModel() = HistoryTotals(
+            totalWorkouts = totalWorkouts ?: 0L,
+            totalDistanceMeters = totalDistanceMeters ?: 0.0,
+            totalDurationSec = totalDurationSec ?: 0L,
+            totalCaloriesBurned = totalCaloriesBurned ?: 0.0
+        )
+    }
+
+    private data class WorkoutHistorySummaryDto(
+        val roomId: Long?,
+        val title: String?,
+        val inviteCode: String?,
+        val roomStatus: String?,
+        val roomMode: String?,
+        val goalType: String?,
+        val goalValue: Double?,
+        val startedAt: String?,
+        val finishedAt: String?,
+        val recordedAt: String?,
+        val totalDistanceMeters: Double?,
+        val activeDurationSec: Long?,
+        val avgSpeedMps: Double?,
+        val elevationGainMeters: Double?,
+        val elevationLossMeters: Double?,
+        val caloriesBurned: Double?,
+        val totalSteps: Int?,
+        val cadenceSpm: Int?,
+        val lastHeartRate: Int?,
+        val personalFinished: Boolean?,
+        val finishReason: String?,
+        val weatherTempC: Float?,
+        val weatherSummary: String?,
+        val suspiciousActivity: Boolean?,
+        val participantCount: Int?,
+        val myRank: Int?
+    ) {
+        fun toModel() = WorkoutHistorySummary(
+            roomId = roomId ?: 0L,
+            title = title ?: "",
+            inviteCode = inviteCode ?: "",
+            roomStatus = roomStatus ?: "FINISHED",
+            roomMode = runCatching { RoomMode.valueOf(roomMode ?: "NORMAL") }.getOrDefault(RoomMode.NORMAL),
+            goalType = runCatching { GoalType.valueOf(goalType ?: "NONE") }.getOrDefault(GoalType.NONE),
+            goalValue = goalValue,
+            startedAt = startedAt,
+            finishedAt = finishedAt,
+            recordedAt = recordedAt,
+            totalDistanceMeters = totalDistanceMeters ?: 0.0,
+            activeDurationSec = activeDurationSec ?: 0L,
+            avgSpeedMps = avgSpeedMps ?: 0.0,
+            elevationGainMeters = elevationGainMeters ?: 0.0,
+            elevationLossMeters = elevationLossMeters ?: 0.0,
+            caloriesBurned = caloriesBurned ?: 0.0,
+            totalSteps = totalSteps ?: 0,
+            cadenceSpm = cadenceSpm ?: 0,
+            lastHeartRate = lastHeartRate,
+            personalFinished = personalFinished ?: false,
+            finishReason = finishReason ?: "",
+            weatherTempC = weatherTempC,
+            weatherSummary = weatherSummary ?: "",
+            suspiciousActivity = suspiciousActivity ?: false,
+            participantCount = participantCount ?: 1,
+            myRank = myRank ?: 1
+        )
+    }
+
+    private data class HistoryPageResponseDto(
+        val content: List<WorkoutHistorySummaryDto>?,
+        val page: Int?,
+        val size: Int?,
+        val totalElements: Long?,
+        val totalPages: Int?,
+        val hasNext: Boolean?,
+        val totals: HistoryTotalsDto?
+    ) {
+        fun toModel() = HistoryPage(
+            content = content?.map { it.toModel() } ?: emptyList(),
+            page = page ?: 0,
+            size = size ?: 12,
+            totalElements = totalElements ?: 0L,
+            totalPages = totalPages ?: 1,
+            hasNext = hasNext ?: false,
+            totals = totals?.toModel() ?: HistoryTotals()
+        )
+    }
+
+    private data class WorkoutHistoryParticipantDto(
+        val userId: Long?,
+        val username: String?,
+        val displayName: String?,
+        val avatarColor: String?,
+        val rank: Int?,
+        val totalDistanceMeters: Double?,
+        val activeDurationSec: Long?,
+        val avgSpeedMps: Double?,
+        val elevationGainMeters: Double?,
+        val caloriesBurned: Double?,
+        val totalSteps: Int?,
+        val lastHeartRate: Int?,
+        val personalFinished: Boolean?,
+        val finishReason: String?,
+        val suspiciousActivity: Boolean?
+    ) {
+        fun toModel() = WorkoutHistoryParticipant(
+            userId = userId ?: 0L,
+            username = username ?: "",
+            displayName = displayName,
+            avatarColor = avatarColor?.takeIf { it.isNotBlank() } ?: "#22C55E",
+            rank = rank ?: 1,
+            totalDistanceMeters = totalDistanceMeters ?: 0.0,
+            activeDurationSec = activeDurationSec ?: 0L,
+            avgSpeedMps = avgSpeedMps ?: 0.0,
+            elevationGainMeters = elevationGainMeters ?: 0.0,
+            caloriesBurned = caloriesBurned ?: 0.0,
+            totalSteps = totalSteps ?: 0,
+            lastHeartRate = lastHeartRate,
+            personalFinished = personalFinished ?: false,
+            finishReason = finishReason ?: "",
+            suspiciousActivity = suspiciousActivity ?: false
+        )
+    }
+
+    private data class WorkoutHistoryDetailDto(
+        val summary: WorkoutHistorySummaryDto?,
+        val participants: List<WorkoutHistoryParticipantDto>?,
+        val myTrack: List<TrackCoordDto>?
+    ) {
+        fun toModel() = WorkoutHistoryDetail(
+            summary = summary?.toModel() ?: WorkoutHistorySummary(0L, "", "", "FINISHED"),
+            participants = participants?.map { it.toModel() } ?: emptyList(),
+            myTrack = myTrack?.map { TrackPoint(it.lat ?: 0.0, it.lon ?: 0.0, it.timestampMs ?: 0L, it.altitudeM) } ?: emptyList()
+        )
+    }
 }
