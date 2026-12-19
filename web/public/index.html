@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261219b">
+  <link rel="stylesheet" href="/styles.css?v=20261219c">
 </head>
 <body>
   <div id="toast-region" class="toast-stack" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -18,7 +18,7 @@
   <!-- AUTH & LANDING VIEW -->
   <main id="auth-view" class="auth-layout">
     <div class="auth-shell container">
-      <section class="auth-hero card">
+      <header class="auth-hero">
         <div class="brand-lockup">
           <img src="/favicon.svg" alt="" width="44" height="44" class="brand-mark">
           <div>
@@ -26,39 +26,7 @@
             <h1 class="hero-title">SyncMate</h1>
           </div>
         </div>
-        <p class="hero-lead">
-          Синхронные пробежки на расстоянии: живые траектории, погода в локации каждого участника,
-          расход калорий с учётом рельефа и шагомера, чат и режимы марафона.
-        </p>
-
-        <div class="ping-strip">
-          <button type="button" id="auth-ping-btn" class="badge-btn badge-neutral">
-            <span class="dot" aria-hidden="true"></span>
-            <span id="auth-ping-text">Проверка сервера...</span>
-          </button>
-          <span class="muted-text mono" id="auth-server-label"></span>
-        </div>
-
-        <section class="downloads-box" aria-labelledby="auth-downloads-heading">
-          <div class="downloads-head">
-            <h2 id="auth-downloads-heading" class="section-subtitle">Приложения для устройств</h2>
-            <a href="https://github.com/techno-c-a-t/SyncMate/releases/tag/latest" target="_blank" rel="noopener noreferrer" class="text-link">
-              Релизы на GitHub
-            </a>
-          </div>
-          <p class="muted-text">
-            Для фонового GPS и встроенного шагомера на пробежке используйте Android-клиент; для администрирования и просмотра — ПК или веб.
-          </p>
-          <div class="download-actions">
-            <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Android.apk" target="_blank" rel="noopener noreferrer" class="btn btn--primary">
-              Скачать Android (.apk)
-            </a>
-            <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Desktop.zip" target="_blank" rel="noopener noreferrer" class="btn btn--secondary">
-              Скачать для ПК (.zip)
-            </a>
-          </div>
-        </section>
-      </section>
+      </header>
 
       <section class="auth-card card" aria-labelledby="auth-form-heading">
         <div class="segmented" role="tablist" aria-label="Режим входа">
@@ -152,6 +120,44 @@
           </details>
         </form>
       </section>
+
+      <footer class="auth-footer card">
+        <div class="auth-footer-grid">
+          <div class="auth-footer-about">
+            <p class="hero-lead">
+              Синхронные пробежки на расстоянии: живые траектории, погода в локации каждого участника,
+              расход калорий с учётом рельефа и шагомера, чат и режимы марафона.
+            </p>
+            <div class="ping-strip">
+              <button type="button" id="auth-ping-btn" class="badge-btn badge-neutral">
+                <span class="dot" aria-hidden="true"></span>
+                <span id="auth-ping-text">Проверка сервера...</span>
+              </button>
+              <span class="muted-text mono" id="auth-server-label"></span>
+            </div>
+          </div>
+
+          <section class="downloads-box" aria-labelledby="auth-downloads-heading">
+            <div class="downloads-head">
+              <h2 id="auth-downloads-heading" class="section-subtitle">Приложения для устройств</h2>
+              <a href="https://github.com/techno-c-a-t/SyncMate/releases/tag/latest" target="_blank" rel="noopener noreferrer" class="text-link">
+                Релизы на GitHub
+              </a>
+            </div>
+            <p class="muted-text">
+              Для фонового GPS и встроенного шагомера на пробежке используйте Android-клиент; для администрирования и просмотра — ПК или веб.
+            </p>
+            <div class="download-actions">
+              <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Android.apk" target="_blank" rel="noopener noreferrer" class="btn btn--primary">
+                Скачать Android (.apk)
+              </a>
+              <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Desktop.zip" target="_blank" rel="noopener noreferrer" class="btn btn--secondary">
+                Скачать для ПК (.zip)
+              </a>
+            </div>
+          </section>
+        </div>
+      </footer>
     </div>
   </main>
 
@@ -667,6 +673,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/js/app.js?v=20261219b"></script>
+  <script type="module" src="/js/app.js?v=20261219c"></script>
 </body>
 </html>

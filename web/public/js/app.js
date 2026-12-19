@@ -1,6 +1,6 @@
-import { SyncMateApi, buildWsUrl } from './api.js?v=20261219b';
-import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js?v=20261219b';
-import { drawTrajectory } from './trajectory.js?v=20261219b';
+import { SyncMateApi, buildWsUrl } from './api.js?v=20261219c';
+import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js?v=20261219c';
+import { drawTrajectory } from './trajectory.js?v=20261219c';
 
 const api = new SyncMateApi();
 
@@ -665,6 +665,22 @@ function renderActiveRoom() {
   const trackingOn = state.gpsWatchId !== null || state.mockTimer !== null;
   $('web-gps-toggle-btn').disabled = !trackingOn && st !== 'TRAINING';
   $('web-beta-controls').hidden = !state.betaMode;
+
+  const geoStatusEl = $('web-geo-status');
+  if (state.gpsWatchId !== null) {
+    geoStatusEl.style.color = 'var(--accent)';
+  } else if (st === 'TRAINING') {
+    geoStatusEl.style.color = 'var(--text)';
+    geoStatusEl.textContent = 'Тренировка активна — нажмите «Старт веб-GPS» или наблюдайте с ПК.';
+  } else if (st === 'FINISHED') {
+    geoStatusEl.style.color = '';
+    geoStatusEl.textContent = 'Тренировка завершена.';
+  } else {
+    geoStatusEl.style.color = '';
+    geoStatusEl.textContent = isOwner
+      ? 'Нажмите «Начать тренировку» ниже, чтобы включить веб-GPS.'
+      : 'Ожидание старта тренировки — после старта откроется веб-GPS.';
+  }
 
   const mySnap = (state.snapshot?.participants || []).find((p) => p.userId === api.session?.userId);
   const canPersonal = st === 'TRAINING' && (Boolean(mySnap?.hasPosition) || trackingOn || state.betaMode);

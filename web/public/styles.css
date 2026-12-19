@@ -93,14 +93,40 @@
   .auth-layout {
     min-height: 100dvh;
     display: grid;
-    align-items: center;
-    padding-block: var(--space-5);
+    align-content: center;
+    padding-block: var(--space-4);
   }
 
   .auth-shell {
     display: grid;
     gap: var(--space-4);
     grid-template-columns: 1fr;
+    max-width: 920px;
+  }
+
+  .auth-hero {
+    display: flex;
+    justify-content: center;
+    padding-block: var(--space-1);
+  }
+
+  .auth-card {
+    width: 100%;
+    max-width: 440px;
+    margin-inline: auto;
+  }
+
+  .auth-footer-grid {
+    display: grid;
+    gap: var(--space-4);
+    grid-template-columns: 1fr;
+    align-items: start;
+  }
+
+  .auth-footer-about {
+    display: grid;
+    gap: var(--space-3);
+    min-width: 0;
   }
 
   .app-shell {
@@ -194,14 +220,10 @@
 
   @media (min-width: 768px) {
     .hub-grid { grid-template-columns: 1fr 1fr; }
+    .auth-footer-grid { grid-template-columns: 1fr 1fr; }
   }
 
   @media (min-width: 1024px) {
-    .auth-shell {
-      grid-template-columns: 1.1fr 0.9fr;
-      align-items: start;
-      gap: var(--space-5);
-    }
     .app-shell {
       grid-template-columns: 260px minmax(0, 1fr);
     }
