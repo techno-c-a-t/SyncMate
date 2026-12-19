@@ -298,6 +298,7 @@ fun AuthScreen(
                         Text(
                             text = "Войти через Google",
                             style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFF111827),
                             fontWeight = FontWeight.SemiBold
                         )
                     }

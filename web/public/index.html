@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261219c">
+  <link rel="stylesheet" href="/styles.css?v=20261219d">
 </head>
 <body>
   <div id="toast-region" class="toast-stack" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -247,7 +247,7 @@
           </button>
           <div class="topbar-titles">
             <h1 id="page-title" class="page-title">Комнаты</h1>
-            <p id="page-subtitle" class="muted-text">Создайте забег или присоединитесь по инвайт-коду</p>
+            <p id="page-subtitle" class="muted-text topbar-subtitle">Создайте забег или присоединитесь по инвайт-коду</p>
           </div>
         </div>
         <div class="topbar-actions">
@@ -320,14 +320,6 @@
             <div class="room-hero-top">
               <div class="room-title-wrap">
                 <h2 id="room-title" class="room-title">Комната</h2>
-                <div class="badge-row">
-                  <span id="room-status-badge" class="badge badge-warning">Ожидание</span>
-                  <span id="room-stopwatch-badge" class="badge badge-accent mono" hidden>⏱ 00:00</span>
-                  <span id="room-mode-badge" class="badge badge-purple" hidden>Марафон</span>
-                  <span id="room-goal-badge" class="badge badge-info" hidden></span>
-                  <span id="room-ws-badge" class="badge badge-neutral">WS оффлайн</span>
-                  <button type="button" id="copy-invite-btn" class="badge-btn badge-info mono">Код: —</button>
-                </div>
               </div>
               <div class="room-hero-actions">
                 <button type="button" id="refresh-room-btn" class="btn btn--secondary btn--sm">Обновить</button>
@@ -344,11 +336,24 @@
 
           <!-- TAB: TRACKS & CONTROLS -->
           <div id="room-tab-tracks" class="room-tabpanel">
+            <div id="telemetry-cards-grid" class="telemetry-grid"></div>
+
             <article class="card geo-panel">
+              <div class="badge-row room-status-strip">
+                <span id="room-status-badge" class="badge badge-warning">Ожидание</span>
+                <span id="room-ws-badge" class="badge badge-neutral">WS оффлайн</span>
+                <button type="button" id="copy-invite-btn" class="badge-btn badge-info mono">Код: —</button>
+                <span id="room-stopwatch-badge" class="badge badge-accent mono" hidden>⏱ 00:00</span>
+                <span id="room-mode-badge" class="badge badge-purple" hidden>Марафон</span>
+                <span id="room-goal-badge" class="badge badge-info" hidden></span>
+              </div>
+
+              <div class="divider"></div>
+
               <div class="geo-row">
                 <div>
                   <h3 class="section-subtitle">Трекинг и управление</h3>
-                  <p id="web-geo-status" class="muted-text">Режим наблюдателя (ПК / браузер). Чтобы передавать GPS в фоне, используйте Android-клиент.</p>
+                  <p id="web-geo-status" class="muted-text">Ожидание старта тренировки — после старта откроется веб-GPS.</p>
                 </div>
                 <div class="geo-actions">
                   <button type="button" id="web-gps-toggle-btn" class="btn btn--primary btn--sm">Старт веб-GPS</button>
@@ -385,8 +390,6 @@
                 </div>
               </div>
             </article>
-
-            <div id="telemetry-cards-grid" class="telemetry-grid"></div>
           </div>
 
           <!-- TAB: CHAT -->
@@ -673,6 +676,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="/js/app.js?v=20261219c"></script>
+  <script type="module" src="/js/app.js?v=20261219d"></script>
 </body>
 </html>

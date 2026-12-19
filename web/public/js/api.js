@@ -238,6 +238,9 @@ export class SyncMateApi {
   }
 
   getTelemetrySnapshot(roomId) { return this.request('GET', `/rooms/${roomId}/telemetry/snapshot`, null, true); }
+  ingestTelemetry(roomId, schemaVersion, points) {
+    return this.request('POST', `/rooms/${roomId}/telemetry`, { schemaVersion, points }, true);
+  }
   pausePersonal(roomId) { return this.request('POST', `/rooms/${roomId}/telemetry/pause`, null, true); }
   resumePersonal(roomId) { return this.request('POST', `/rooms/${roomId}/telemetry/resume`, null, true); }
   finishPersonal(roomId) { return this.request('POST', `/rooms/${roomId}/telemetry/finish-personal`, null, true); }

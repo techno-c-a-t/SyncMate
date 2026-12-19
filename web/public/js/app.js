@@ -1,6 +1,6 @@
-import { SyncMateApi, buildWsUrl } from './api.js?v=20261219c';
-import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js?v=20261219c';
-import { drawTrajectory } from './trajectory.js?v=20261219c';
+import { SyncMateApi, buildWsUrl } from './api.js?v=20261219d';
+import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js?v=20261219d';
+import { drawTrajectory } from './trajectory.js?v=20261219d';
 
 const api = new SyncMateApi();
 
@@ -356,7 +356,7 @@ function updateShellChrome() {
   $('section-profile').hidden = state.section !== 'profile';
 
   const titles = {
-    rooms: inRoom ? [state.currentRoom.title || 'Тренировка', 'Активная комната в реальном времени'] : ['Комнаты', 'Создайте забег или присоединитесь по инвайт-коду'],
+    rooms: inRoom ? ['Активная комната', 'Тренировка в реальном времени'] : ['Комнаты', 'Создайте забег или присоединитесь по инвайт-коду'],
     history: ['История тренировок', 'Завершённые пробежки, статистика и сохранённые маршруты'],
     friends: ['Друзья', 'Поиск бегунов и входящие заявки'],
     profile: ['Профиль и настройки', 'Данные бегуна, режим бета и загрузки']
@@ -473,7 +473,10 @@ function stopBrowserGps() {
     state.gpsFlushTimer = null;
   }
   state.gpsBuffer = [];
-  $('web-gps-toggle-btn').textContent = 'Старт веб-GPS';
+  const btn = $('web-gps-toggle-btn');
+  btn.textContent = 'Старт веб-GPS';
+  const st = state.currentRoom?.status;
+  btn.className = `btn btn--sm ${st === 'TRAINING' ? 'btn--primary' : 'btn--secondary'}`;
 }
 
 function stopMockSimulator() {
@@ -663,7 +666,9 @@ function renderActiveRoom() {
 
   // Geo & personal controls
   const trackingOn = state.gpsWatchId !== null || state.mockTimer !== null;
-  $('web-gps-toggle-btn').disabled = !trackingOn && st !== 'TRAINING';
+  const gpsBtn = $('web-gps-toggle-btn');
+  gpsBtn.disabled = !trackingOn && st === 'FINISHED';
+  gpsBtn.className = `btn btn--sm ${trackingOn ? 'btn--danger-outline' : st === 'TRAINING' ? 'btn--primary' : 'btn--secondary'}`;
   $('web-beta-controls').hidden = !state.betaMode;
 
   const geoStatusEl = $('web-geo-status');
@@ -870,28 +875,76 @@ function sendPointsViaWs(schemaVersion, points) {
   return true;
 }
 
+let gpsFlushInFlight = false;
+
+async function flushGpsBuffer() {
+  if (gpsFlushInFlight || state.gpsBuffer.length === 0 || !state.currentRoom) return;
+  if (state.currentRoom.status !== 'TRAINING') return;
+  const roomId = state.currentRoom.id;
+  const batch = state.gpsBuffer.slice(0, 60);
+  if (sendPointsViaWs(2, batch)) {
+    state.gpsBuffer.splice(0, batch.length);
+    return;
+  }
+  gpsFlushInFlight = true;
+  try {
+    await api.ingestTelemetry(roomId, 2, batch);
+    state.gpsBuffer.splice(0, batch.length);
+    const snap = await api.getTelemetrySnapshot(roomId).catch(() => null);
+    if (snap && state.currentRoom?.id === roomId) {
+      state.snapshot = snap;
+      renderTelemetryCards();
+    }
+  } catch (err) {
+    if (err.status === 400 || err.status === 403 || err.status === 404 || err.status === 409) {
+      state.gpsBuffer.splice(0, batch.length);
+    }
+  } finally {
+    gpsFlushInFlight = false;
+  }
+}
+
 function toggleBrowserGps() {
   if (state.gpsWatchId !== null) {
     stopBrowserGps();
     $('web-geo-status').textContent = 'Веб-GPS остановлен.';
     return;
   }
+  const room = state.currentRoom;
+  if (!room) return;
+  if (room.status === 'WAITING') {
+    const isOwner = room.ownerId === api.session?.userId;
+    showToast(
+      'Тренировка ещё не начата',
+      isOwner ? 'Нажмите «Начать тренировку» ниже, затем включите веб-GPS.' : 'Дождитесь, пока владелец комнаты нажмёт «Начать тренировку».'
+    );
+    return;
+  }
+  if (room.status !== 'TRAINING') {
+    showToast('Тренировка завершена', 'Отправка GPS недоступна в завершённой комнате.', true);
+    return;
+  }
   if (!navigator.geolocation) {
     showToast('Геолокация', 'Браузер не поддерживает Geolocation API', true);
     return;
   }
-  if (!window.isSecureContext && location.hostname !== 'localhost') {
+  if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
     showToast('HTTPS обязателен', 'Браузерный GPS работает только по HTTPS', true);
     return;
   }
   stopMockSimulator();
   $('web-gps-toggle-btn').textContent = 'Стоп веб-GPS';
-  $('web-geo-status').textContent = 'Ожидание координат от браузера...';
+  $('web-gps-toggle-btn').className = 'btn btn--sm btn--danger-outline';
+  $('web-geo-status').style.color = 'var(--text)';
+  $('web-geo-status').textContent = 'Запрос координат у браузера...';
 
   state.gpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
       const c = pos.coords;
-      $('web-geo-status').textContent = `Веб-GPS активен (±${Math.round(c.accuracy || 0)} м). Держите вкладку открытой.`;
+      const geoStatusEl = $('web-geo-status');
+      geoStatusEl.style.color = 'var(--accent)';
+      geoStatusEl.textContent = `Веб-GPS активен (±${Math.round(c.accuracy || 0)} м). Держите вкладку открытой.`;
+      if (state.gpsBuffer.length >= 200) state.gpsBuffer.shift();
       state.gpsBuffer.push({
         lat: c.latitude,
         lon: c.longitude,
@@ -900,21 +953,29 @@ function toggleBrowserGps() {
         accuracyM: Number.isFinite(c.accuracy) ? c.accuracy : null,
         speedMps: Number.isFinite(c.speed) && c.speed >= 0 ? c.speed : null
       });
+      if (state.gpsBuffer.length === 1) {
+        flushGpsBuffer();
+      }
     },
     (err) => {
-      showToast('Веб-GPS', err.message, true);
+      if (err.code === 3) {
+        $('web-geo-status').style.color = 'var(--warning)';
+        $('web-geo-status').textContent = 'Поиск GPS-сигнала (выйдите на открытое место или включите геолокацию)...';
+        return;
+      }
+      const msg = err.code === 1
+        ? 'Доступ к геолокации запрещён в настройках сайта/браузера.'
+        : (err.code === 2 ? 'Геолокация недоступна на этом устройстве.' : err.message);
+      $('web-geo-status').style.color = 'var(--danger)';
+      $('web-geo-status').textContent = msg;
+      showToast('Веб-GPS', msg, true);
       stopBrowserGps();
     },
-    { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 25000 }
   );
 
   const intervalMs = Math.max(1, state.currentRoom?.broadcastIntervalSec || 2) * 1000;
-  state.gpsFlushTimer = setInterval(() => {
-    if (state.gpsBuffer.length > 0) {
-      const batch = state.gpsBuffer.splice(0, state.gpsBuffer.length);
-      sendPointsViaWs(2, batch);
-    }
-  }, intervalMs);
+  state.gpsFlushTimer = setInterval(flushGpsBuffer, intervalMs);
 }
 
 function toggleMockSimulator() {
@@ -1674,6 +1735,23 @@ function bindEvents(drawerCtrl) {
     if (state.currentRoom && state.roomTab === 'tracks') renderTelemetryCards();
     if (state.section === 'history' && state.historyDetail) renderHistoryDetail();
   });
+
+  // Compact mobile topbar auto-hide on downward scroll
+  const topbar = document.querySelector('.topbar');
+  if (topbar) {
+    let lastScrollY = window.scrollY;
+    window.addEventListener('scroll', () => {
+      if (window.innerWidth >= 1024) {
+        topbar.classList.remove('is-hidden');
+        return;
+      }
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const y = Math.max(0, Math.min(window.scrollY, maxScroll));
+      if (y === lastScrollY) return;
+      topbar.classList.toggle('is-hidden', y > lastScrollY && y > topbar.offsetHeight);
+      lastScrollY = y;
+    }, { passive: true });
+  }
 }
 
 // Init
