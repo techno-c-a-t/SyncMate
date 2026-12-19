@@ -40,8 +40,8 @@ class MobileCoreTest {
 
     @Test
     fun normalizeBaseUrl_handlesSchemesSlashesAndApiPrefix() {
-        assertEquals("http://10.0.2.2:8080/api/v1", SyncMateApi.normalizeBaseUrl(""))
-        assertEquals("http://10.0.2.2:8080/api/v1", SyncMateApi.normalizeBaseUrl("   "))
+        assertEquals("https://syncmate.technocat.cc/api/v1", SyncMateApi.normalizeBaseUrl(""))
+        assertEquals("https://syncmate.technocat.cc/api/v1", SyncMateApi.normalizeBaseUrl("   "))
         assertEquals("http://192.168.1.10:8080/api/v1", SyncMateApi.normalizeBaseUrl("192.168.1.10:8080"))
         assertEquals("http://192.168.1.10:8080/api/v1", SyncMateApi.normalizeBaseUrl("http://192.168.1.10:8080/"))
         assertEquals("https://syncmate.app/api/v1", SyncMateApi.normalizeBaseUrl("https://syncmate.app/api/v1/"))

@@ -3,7 +3,7 @@ package com.syncmate.mobile.viewmodel
 import com.syncmate.mobile.model.*
 
 data class SyncMateUiState(
-    val serverBaseUrl: String = "http://10.0.2.2:8080/api/v1",
+    val serverBaseUrl: String = "https://syncmate.technocat.cc/api/v1",
     val pingStatus: PingStatus? = null,
     val isLoading: Boolean = false,
     val session: UserSession? = null,

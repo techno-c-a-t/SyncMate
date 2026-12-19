@@ -773,7 +773,7 @@ class SyncMateApi(
     }
 
     companion object {
-        const val DEFAULT_BASE_URL = "http://10.0.2.2:8080/api/v1"
+        const val DEFAULT_BASE_URL = "https://syncmate.technocat.cc/api/v1"
         val ALLOWED_BROADCAST_INTERVALS: Set<Int> = setOf(1, 2, 5, 10)
         private const val JSON_MIME = "application/json"
         private const val PROTOBUF_MIME = "application/x-protobuf"

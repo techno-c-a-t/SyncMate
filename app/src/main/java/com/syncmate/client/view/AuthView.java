@@ -85,8 +85,8 @@ public class AuthView extends JPanel {
                 ThemePalette.BG_SURFACE,
                 ThemePalette.BORDER);
         serverBadge = UiFactory.badge("Проверка...", StatusBadge.Variant.NEUTRAL);
-        serverUrlField = UiFactory.textField("http://localhost:8080");
-        serverUrlField.setText("http://localhost:8080");
+        serverUrlField = UiFactory.textField("https://syncmate.technocat.cc");
+        serverUrlField.setText("https://syncmate.technocat.cc");
         pingButton = UiFactory.iconButton(VectorIcons.Kind.REFRESH, "Проверить связь");
         pingButton.addActionListener(e -> {
             if (onPing != null) {

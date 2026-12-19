@@ -432,7 +432,7 @@ private fun ServerConnectionCard(
                         value = serverUrl,
                         onValueChange = onUrlChange,
                         label = { Text("Адрес API сервера") },
-                        placeholder = { Text("http://10.0.2.2:8080/api/v1") },
+                        placeholder = { Text("https://syncmate.technocat.cc") },
                         singleLine = true,
                         colors = syncTextFieldColors(),
                         shape = RoundedCornerShape(12.dp),
@@ -490,7 +490,7 @@ private fun AuthScreenPreview() {
     SyncMateTheme {
         AuthScreen(
             uiState = SyncMateUiState(
-                serverBaseUrl = "http://10.0.2.2:8080/api/v1",
+                serverBaseUrl = "https://syncmate.technocat.cc/api/v1",
                 pingStatus = PingStatus(
                     reachable = true,
                     authenticated = false,

@@ -154,6 +154,35 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
             viewModelScope.launch {
                 bootstrapAfterAuth()
             }
+        } else {
+            viewModelScope.launch {
+                refreshServerAndGoogleSilent()
+            }
+        }
+    }
+
+    private suspend fun refreshServerAndGoogleSilent() {
+        try {
+            val status = withContext(Dispatchers.IO) { api.ping() }
+            val gCfg = withContext(Dispatchers.IO) { runCatching { api.getGoogleAuthConfig() }.getOrNull() }
+            _uiState.update {
+                it.copy(
+                    pingStatus = status,
+                    googleAuthEnabled = gCfg?.enabled == true && gCfg.hasWebCodeFlow
+                )
+            }
+        } catch (e: Exception) {
+            val msg = formatError(e)
+            _uiState.update {
+                it.copy(
+                    pingStatus = PingStatus(
+                        reachable = false,
+                        authenticated = false,
+                        latencyMs = 0L,
+                        message = msg
+                    )
+                )
+            }
         }
     }
 
@@ -1096,12 +1125,16 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     private fun resetSignedOutState() {
         WorkoutDaemonBridge.clearPersistedSession(appContext)
         val currentUrl = _uiState.value.serverBaseUrl
+        val currentPing = _uiState.value.pingStatus
+        val googleEnabled = _uiState.value.googleAuthEnabled
         val hasLocPerm = _uiState.value.hasLocationPermission
         val hasActPerm = _uiState.value.hasActivityPermission
         val hasNotifPerm = _uiState.value.hasNotificationPermission
         val betaEnabled = _uiState.value.betaMode
         _uiState.value = SyncMateUiState(
             serverBaseUrl = currentUrl,
+            pingStatus = currentPing,
+            googleAuthEnabled = googleEnabled,
             betaMode = betaEnabled,
             hasLocationPermission = hasLocPerm,
             hasActivityPermission = hasActPerm,

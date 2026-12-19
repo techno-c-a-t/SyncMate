@@ -180,7 +180,7 @@ public class ProfileView extends JPanel {
         appSettingsCard.add(UiFactory.sectionLabel("Настройки приложения"));
         appSettingsCard.add(UiFactory.mutedLabel("Адрес сервера (на лету)"));
 
-        serverUrlField = UiFactory.textField("http://localhost:8080");
+        serverUrlField = UiFactory.textField("https://syncmate.technocat.cc");
         appSettingsCard.add(serverUrlField, "growx");
 
         JPanel serverBtnRow = new JPanel(new MigLayout("insets 0, fillx", "[grow, fill, 0::]10[]", "[]"));

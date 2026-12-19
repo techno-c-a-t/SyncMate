@@ -6,7 +6,7 @@ import java.util.prefs.Preferences;
 
 public class AppModel {
 
-    public static final String DEFAULT_SERVER_BASE_URL = "http://localhost:8080/api/v1";
+    public static final String DEFAULT_SERVER_BASE_URL = "https://syncmate.technocat.cc/api/v1";
     private static final String PREF_NODE = "com.syncmate.client";
     private static final String PREF_SERVER_URL = "server_base_url";
     private static final String PREF_BETA_MODE = "beta_mode";
