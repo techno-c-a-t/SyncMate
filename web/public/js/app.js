@@ -1,6 +1,6 @@
-import { SyncMateApi, buildWsUrl } from './api.js?v=20261219d';
-import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js?v=20261219d';
-import { drawTrajectory } from './trajectory.js?v=20261219d';
+import { SyncMateApi, buildWsUrl } from './api.js?v=20261219e';
+import { decodeWsServerEnvelope, encodeWsBatchEnvelope, encodeWsPingEnvelope } from './proto.js?v=20261219e';
+import { drawTrajectory } from './trajectory.js?v=20261219e';
 
 const api = new SyncMateApi();
 
@@ -56,8 +56,18 @@ function el(tag, className, text) {
   return node;
 }
 
+const recentToastAt = new Map();
+
 function showToast(title, body = '', isError = false) {
+  const key = `${isError ? 'E' : 'I'}:${title}:${body}`;
+  const now = Date.now();
+  if (now - (recentToastAt.get(key) || 0) < 4000) return;
+  recentToastAt.set(key, now);
+
   const region = $('toast-region');
+  while (region.childElementCount >= 3) {
+    region.firstElementChild?.remove();
+  }
   const card = el('div', isError ? 'toast is-error' : 'toast');
   card.append(el('div', 'toast-title', title));
   if (body) card.append(el('div', 'toast-body', body));
@@ -601,6 +611,10 @@ function connectWs(roomId) {
         state.currentRoom = { ...state.currentRoom, status: msg.payload };
         renderActiveRoom();
       } else if (msg.type === 'error') {
+        if (msg.payload.errorCode === 'INVALID_ROOM_STATE' && isMyPersonalPaused()) {
+          state.gpsBuffer = [];
+          return;
+        }
         showToast(`Телеметрия (${msg.payload.errorCode})`, msg.payload.message, true);
       }
     } catch {
@@ -671,12 +685,24 @@ function renderActiveRoom() {
   gpsBtn.className = `btn btn--sm ${trackingOn ? 'btn--danger-outline' : st === 'TRAINING' ? 'btn--primary' : 'btn--secondary'}`;
   $('web-beta-controls').hidden = !state.betaMode;
 
+  const mySnap = (state.snapshot?.participants || []).find((p) => p.userId === api.session?.userId);
   const geoStatusEl = $('web-geo-status');
+  if (mySnap?.personalFinished) {
+    stopBrowserGps();
+    stopMockSimulator();
+  }
   if (state.gpsWatchId !== null) {
-    geoStatusEl.style.color = 'var(--accent)';
+    if (mySnap?.isPaused) {
+      geoStatusEl.style.color = 'var(--warning)';
+      geoStatusEl.textContent = 'На паузе — отправка веб-GPS приостановлена.';
+    } else {
+      geoStatusEl.style.color = 'var(--accent)';
+    }
   } else if (st === 'TRAINING') {
     geoStatusEl.style.color = 'var(--text)';
-    geoStatusEl.textContent = 'Тренировка активна — нажмите «Старт веб-GPS» или наблюдайте с ПК.';
+    geoStatusEl.textContent = mySnap?.isPaused
+      ? 'Тренировка на личной паузе — нажмите «Продолжить», чтобы возобновить.'
+      : 'Тренировка активна — нажмите «Старт веб-GPS» или наблюдайте с ПК.';
   } else if (st === 'FINISHED') {
     geoStatusEl.style.color = '';
     geoStatusEl.textContent = 'Тренировка завершена.';
@@ -687,7 +713,6 @@ function renderActiveRoom() {
       : 'Ожидание старта тренировки — после старта откроется веб-GPS.';
   }
 
-  const mySnap = (state.snapshot?.participants || []).find((p) => p.userId === api.session?.userId);
   const canPersonal = st === 'TRAINING' && (Boolean(mySnap?.hasPosition) || trackingOn || state.betaMode);
   $('web-personal-controls').hidden = !canPersonal;
   if (canPersonal) {
@@ -875,11 +900,26 @@ function sendPointsViaWs(schemaVersion, points) {
   return true;
 }
 
+function myTelemetrySnap() {
+  return (state.snapshot?.participants || []).find((p) => p.userId === api.session?.userId) || null;
+}
+
+function isMyPersonalPaused() {
+  return Boolean(myTelemetrySnap()?.isPaused);
+}
+
+function isMyPersonalFinished() {
+  return Boolean(myTelemetrySnap()?.personalFinished);
+}
+
 let gpsFlushInFlight = false;
 
 async function flushGpsBuffer() {
   if (gpsFlushInFlight || state.gpsBuffer.length === 0 || !state.currentRoom) return;
-  if (state.currentRoom.status !== 'TRAINING') return;
+  if (state.currentRoom.status !== 'TRAINING' || isMyPersonalPaused() || isMyPersonalFinished()) {
+    state.gpsBuffer = [];
+    return;
+  }
   const roomId = state.currentRoom.id;
   const batch = state.gpsBuffer.slice(0, 60);
   if (sendPointsViaWs(2, batch)) {
@@ -940,6 +980,17 @@ function toggleBrowserGps() {
 
   state.gpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
+      if (isMyPersonalPaused()) {
+        state.gpsBuffer = [];
+        const geoStatusEl = $('web-geo-status');
+        geoStatusEl.style.color = 'var(--warning)';
+        geoStatusEl.textContent = 'На паузе — отправка веб-GPS приостановлена.';
+        return;
+      }
+      if (isMyPersonalFinished()) {
+        stopBrowserGps();
+        return;
+      }
       const c = pos.coords;
       const geoStatusEl = $('web-geo-status');
       geoStatusEl.style.color = 'var(--accent)';
@@ -986,10 +1037,11 @@ function toggleMockSimulator() {
   stopBrowserGps();
   $('web-mock-toggle-btn').textContent = 'Стоп симулятор';
   state.mockTimer = setInterval(() => {
-    if (state.currentRoom?.status !== 'TRAINING') {
+    if (state.currentRoom?.status !== 'TRAINING' || isMyPersonalFinished()) {
       stopMockSimulator();
       return;
     }
+    if (isMyPersonalPaused()) return;
     const i = state.mockStep++;
     const angle = i * (3.2 / 120);
     const lat = 55.7158 + (120 * Math.cos(angle)) / 111320;
@@ -1619,6 +1671,7 @@ function bindEvents(drawerCtrl) {
       if (mySnap?.isPaused) {
         await api.resumePersonal(state.currentRoom.id);
       } else {
+        state.gpsBuffer = [];
         await api.pausePersonal(state.currentRoom.id);
       }
       state.snapshot = await api.getTelemetrySnapshot(state.currentRoom.id);
