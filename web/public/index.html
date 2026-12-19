@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B101B">
+  <title>SyncMate — Совместные тренировки в реальном времени</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="toast-region" class="toast-stack" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- AUTH & LANDING VIEW -->
+  <main id="auth-view" class="auth-layout">
+    <div class="auth-shell container">
+      <section class="auth-hero card">
+        <div class="brand-lockup">
+          <img src="/favicon.svg" alt="" width="44" height="44" class="brand-mark">
+          <div>
+            <p class="eyebrow">Distance divides. Training unites.</p>
+            <h1 class="hero-title">SyncMate</h1>
+          </div>
+        </div>
+        <p class="hero-lead">
+          Синхронные пробежки на расстоянии: живые траектории, погода в локации каждого участника,
+          расход калорий с учётом рельефа и шагомера, чат и режимы марафона.
+        </p>
+
+        <div class="ping-strip">
+          <button type="button" id="auth-ping-btn" class="badge-btn badge-neutral">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="auth-ping-text">Проверка сервера...</span>
+          </button>
+          <span class="muted-text mono" id="auth-server-label"></span>
+        </div>
+
+        <section class="downloads-box" aria-labelledby="auth-downloads-heading">
+          <div class="downloads-head">
+            <h2 id="auth-downloads-heading" class="section-subtitle">Приложения для устройств</h2>
+            <a href="https://github.com/techno-c-a-t/SyncMate/releases/tag/latest" target="_blank" rel="noopener noreferrer" class="text-link">
+              Релизы на GitHub
+            </a>
+          </div>
+          <p class="muted-text">
+            Для фонового GPS и встроенного шагомера на пробежке используйте Android-клиент; для администрирования и просмотра — ПК или веб.
+          </p>
+          <div class="download-actions">
+            <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Android.apk" target="_blank" rel="noopener noreferrer" class="btn btn--primary">
+              Скачать Android (.apk)
+            </a>
+            <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Desktop.zip" target="_blank" rel="noopener noreferrer" class="btn btn--secondary">
+              Скачать для ПК (.zip)
+            </a>
+          </div>
+        </section>
+      </section>
+
+      <section class="auth-card card" aria-labelledby="auth-form-heading">
+        <div class="segmented" role="tablist" aria-label="Режим входа">
+          <button type="button" role="tab" id="tab-login" class="segmented-btn is-active" aria-selected="true">Вход</button>
+          <button type="button" role="tab" id="tab-register" class="segmented-btn" aria-selected="false">Регистрация</button>
+        </div>
+
+        <h2 id="auth-form-heading" class="card-title">Войти в аккаунт</h2>
+
+        <form id="auth-form" novalidate>
+          <div class="field">
+            <label for="auth-username">Логин</label>
+            <input
+              type="text"
+              id="auth-username"
+              name="username"
+              autocomplete="username"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              minlength="3"
+              maxlength="32"
+              required
+              aria-describedby="auth-username-err"
+            >
+            <span id="auth-username-err" class="field-error" aria-live="polite"></span>
+          </div>
+
+          <div class="field">
+            <label for="auth-password">Пароль</label>
+            <div class="password-wrap">
+              <input
+                type="password"
+                id="auth-password"
+                name="password"
+                autocomplete="current-password"
+                enterkeyhint="done"
+                minlength="6"
+                required
+                aria-describedby="auth-password-err"
+              >
+              <button type="button" id="toggle-password-btn" class="icon-toggle" aria-pressed="false" aria-label="Показать пароль">
+                Показать
+              </button>
+            </div>
+            <span id="auth-password-err" class="field-error" aria-live="polite"></span>
+          </div>
+
+          <div id="auth-submit-error" class="alert alert--danger" role="alert" hidden></div>
+
+          <button type="submit" id="auth-submit-btn" class="btn btn--primary btn--full">
+            Войти в SyncMate
+          </button>
+
+          <details class="advanced-server">
+            <summary>Настроить адрес сервера вручную</summary>
+            <div class="advanced-server-body">
+              <div class="field">
+                <label for="auth-server-input">URL сервера</label>
+                <input
+                  type="url"
+                  id="auth-server-input"
+                  name="serverUrl"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  placeholder="https://syncmate.technocat.cc"
+                >
+              </div>
+              <button type="button" id="auth-apply-server-btn" class="btn btn--secondary btn--full">Применить и проверить</button>
+            </div>
+          </details>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <!-- AUTHENTICATED APPLICATION SHELL -->
+  <div id="app-shell" class="app-shell" hidden>
+    <!-- Desktop Persistent Sidebar -->
+    <aside class="sidebar" aria-label="Основная навигация">
+      <div class="sidebar-brand">
+        <img src="/favicon.svg" alt="" width="34" height="34">
+        <div>
+          <span class="brand-name">SyncMate</span>
+          <span class="brand-tag">WEB</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Разделы">
+        <button type="button" class="nav-item is-active" data-section="rooms">
+          <span>Комнаты</span>
+          <span id="nav-badge-rooms" class="nav-dot" hidden></span>
+        </button>
+        <button type="button" class="nav-item" data-section="friends">
+          <span>Друзья</span>
+          <span id="nav-badge-friends" class="nav-count" hidden>0</span>
+        </button>
+        <button type="button" class="nav-item" data-section="profile">
+          <span>Профиль и загрузки</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-downloads">
+        <p class="eyebrow">Клиенты SyncMate</p>
+        <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Android.apk" target="_blank" rel="noopener noreferrer" class="btn btn--secondary btn--sm btn--full">
+          Android (.apk)
+        </a>
+        <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Desktop.zip" target="_blank" rel="noopener noreferrer" class="btn btn--secondary btn--sm btn--full">
+          ПК-клиент (.zip)
+        </a>
+      </div>
+
+      <div class="sidebar-user">
+        <div id="sidebar-avatar" class="avatar" aria-hidden="true">SM</div>
+        <div class="sidebar-user-meta">
+          <div id="sidebar-username" class="user-name">Бегун</div>
+          <div id="sidebar-userid" class="muted-text mono">ID #—</div>
+        </div>
+        <button type="button" id="sidebar-logout-btn" class="btn btn--ghost btn--sm" aria-label="Выйти из аккаунта">Выйти</button>
+      </div>
+    </aside>
+
+    <!-- Mobile Navigation Drawer (<dialog>) -->
+    <dialog class="Drawer" id="mobile-drawer" aria-label="Меню навигации">
+      <div class="Drawer-scroller">
+        <nav class="Drawer-sheet" aria-label="Мобильное меню">
+          <div class="drawer-head">
+            <div class="sidebar-brand">
+              <img src="/favicon.svg" alt="" width="30" height="30">
+              <span class="brand-name">SyncMate</span>
+            </div>
+            <button type="button" id="drawer-close" class="btn btn--ghost btn--sm" aria-label="Закрыть меню" autofocus>Закрыть</button>
+          </div>
+          <ul class="drawer-list">
+            <li><button type="button" class="nav-item is-active" data-section="rooms">Комнаты</button></li>
+            <li><button type="button" class="nav-item" data-section="friends">Друзья</button></li>
+            <li><button type="button" class="nav-item" data-section="profile">Профиль и загрузки</button></li>
+          </ul>
+          <div class="sidebar-downloads">
+            <p class="eyebrow">Скачать клиенты</p>
+            <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Android.apk" target="_blank" rel="noopener noreferrer" class="btn btn--secondary btn--sm btn--full">Android (.apk)</a>
+            <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Desktop.zip" target="_blank" rel="noopener noreferrer" class="btn btn--secondary btn--sm btn--full">ПК (.zip)</a>
+          </div>
+          <div class="drawer-footer">
+            <button type="button" id="drawer-logout-btn" class="btn btn--danger-outline btn--full">Выйти из аккаунта</button>
+          </div>
+        </nav>
+      </div>
+    </dialog>
+
+    <div class="shell-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="drawer-open" class="btn btn--ghost menu-trigger" aria-label="Открыть меню" aria-expanded="false" aria-controls="mobile-drawer">
+            Меню
+          </button>
+          <div class="topbar-titles">
+            <h1 id="page-title" class="page-title">Комнаты</h1>
+            <p id="page-subtitle" class="muted-text">Создайте забег или присоединитесь по инвайт-коду</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" id="top-ping-btn" class="badge-btn badge-neutral" title="Проверить пинг">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="top-ping-text">Пинг</span>
+          </button>
+        </div>
+      </header>
+
+      <main id="main-content" class="main-content">
+        <!-- SECTION: ROOMS HUB -->
+        <section id="section-rooms-hub" class="view-section">
+          <div class="hub-grid">
+            <article class="card">
+              <div class="card-header">
+                <h2 class="card-title">Присоединиться по коду</h2>
+              </div>
+              <form id="join-code-form" class="inline-form" novalidate>
+                <div class="field field--grow">
+                  <label for="join-code-input">Инвайт-код комнаты</label>
+                  <input type="text" id="join-code-input" placeholder="PUB-XXXXXX или PRV-XXXXXXXX" autocapitalize="characters" autocorrect="off" spellcheck="false" required>
+                </div>
+                <div class="inline-form-actions">
+                  <button type="button" id="preview-code-btn" class="btn btn--secondary">Предпросмотр</button>
+                  <button type="submit" class="btn btn--primary">Войти</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <h2 class="card-title">Новая тренировка</h2>
+              </div>
+              <p class="muted-text">Обычный забег или режим марафона с целью по дистанции, времени или калориям.</p>
+              <button type="button" id="open-create-room-btn" class="btn btn--primary btn--full">Создать комнату</button>
+            </article>
+          </div>
+
+          <section id="incoming-invites-card" class="card" hidden>
+            <div class="card-header">
+              <h2 class="card-title">Приглашения в комнаты</h2>
+            </div>
+            <div id="incoming-invites-list" class="stack-list"></div>
+          </section>
+
+          <article class="card">
+            <div class="card-header card-header--wrap">
+              <h2 class="card-title">Открытые комнаты</h2>
+              <search class="search-wrap">
+                <form id="public-search-form" class="search-form">
+                  <label for="public-search-input" class="visually-hidden">Поиск открытых комнат</label>
+                  <input type="search" id="public-search-input" placeholder="Поиск по названию...">
+                  <button type="submit" class="btn btn--secondary btn--sm">Найти</button>
+                </form>
+              </search>
+            </div>
+            <div id="public-rooms-list" class="rooms-grid"></div>
+            <div class="pagination-row">
+              <button type="button" id="rooms-prev-btn" class="btn btn--secondary btn--sm">Назад</button>
+              <span id="rooms-page-label" class="muted-text mono">Стр. 1 / 1</span>
+              <button type="button" id="rooms-next-btn" class="btn btn--secondary btn--sm">Вперёд</button>
+            </div>
+          </article>
+        </section>
+
+        <!-- SECTION: ACTIVE ROOM -->
+        <section id="section-active-room" class="view-section" hidden>
+          <article class="card room-hero-card">
+            <div class="room-hero-top">
+              <div class="room-title-wrap">
+                <h2 id="room-title" class="room-title">Комната</h2>
+                <div class="badge-row">
+                  <span id="room-status-badge" class="badge badge-warning">Ожидание</span>
+                  <span id="room-stopwatch-badge" class="badge badge-accent mono" hidden>⏱ 00:00</span>
+                  <span id="room-mode-badge" class="badge badge-purple" hidden>Марафон</span>
+                  <span id="room-goal-badge" class="badge badge-info" hidden></span>
+                  <span id="room-ws-badge" class="badge badge-neutral">WS оффлайн</span>
+                  <button type="button" id="copy-invite-btn" class="badge-btn badge-info mono">Код: —</button>
+                </div>
+              </div>
+              <div class="room-hero-actions">
+                <button type="button" id="refresh-room-btn" class="btn btn--secondary btn--sm">Обновить</button>
+                <button type="button" id="leave-room-btn" class="btn btn--danger-outline btn--sm">Выйти</button>
+              </div>
+            </div>
+          </article>
+
+          <div class="segmented subtabs" role="tablist" aria-label="Вкладки комнаты">
+            <button type="button" role="tab" class="segmented-btn is-active" data-roomtab="tracks" aria-selected="true">Траектории</button>
+            <button type="button" role="tab" class="segmented-btn" data-roomtab="chat" aria-selected="false">Чат</button>
+            <button type="button" role="tab" class="segmented-btn" data-roomtab="members" aria-selected="false">Участники</button>
+          </div>
+
+          <!-- TAB: TRACKS & CONTROLS -->
+          <div id="room-tab-tracks" class="room-tabpanel">
+            <article class="card geo-panel">
+              <div class="geo-row">
+                <div>
+                  <h3 class="section-subtitle">Трекинг и управление</h3>
+                  <p id="web-geo-status" class="muted-text">Режим наблюдателя (ПК / браузер). Чтобы передавать GPS в фоне, используйте Android-клиент.</p>
+                </div>
+                <div class="geo-actions">
+                  <button type="button" id="web-gps-toggle-btn" class="btn btn--primary btn--sm">Старт веб-GPS</button>
+                  <button type="button" id="room-ping-btn" class="btn btn--secondary btn--sm">Пинг</button>
+                </div>
+              </div>
+
+              <div id="web-personal-controls" class="geo-actions" hidden>
+                <button type="button" id="personal-pause-btn" class="btn btn--secondary btn--sm">Пауза</button>
+                <button type="button" id="personal-finish-btn" class="btn btn--secondary btn--sm">Личный финиш</button>
+              </div>
+
+              <div id="web-beta-controls" class="beta-strip" hidden>
+                <span class="badge badge-purple">Бета-инструменты</span>
+                <button type="button" id="web-mock-toggle-btn" class="btn btn--secondary btn--sm">Симулятор GPS</button>
+                <button type="button" id="web-flash-btn" class="btn btn--danger-outline btn--sm">Вброс флеша</button>
+              </div>
+
+              <div id="owner-controls-box" class="owner-controls" hidden>
+                <div class="divider"></div>
+                <div class="owner-row">
+                  <button type="button" id="owner-start-btn" class="btn btn--primary">Начать тренировку</button>
+                  <button type="button" id="owner-finish-btn" class="btn btn--warning">Завершить тренировку</button>
+                  <button type="button" id="owner-entry-btn" class="btn btn--secondary">Закрыть вход</button>
+                </div>
+                <div class="owner-row">
+                  <span class="muted-text">Интервал тика:</span>
+                  <div class="segmented segmented--compact" id="owner-interval-group">
+                    <button type="button" class="segmented-btn" data-interval="1">1с</button>
+                    <button type="button" class="segmented-btn is-active" data-interval="2">2с</button>
+                    <button type="button" class="segmented-btn" data-interval="5">5с</button>
+                    <button type="button" class="segmented-btn" data-interval="10">10с</button>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <div id="telemetry-cards-grid" class="telemetry-grid"></div>
+          </div>
+
+          <!-- TAB: CHAT -->
+          <div id="room-tab-chat" class="room-tabpanel" hidden>
+            <article class="card chat-card">
+              <div id="chat-messages-list" class="chat-messages"></div>
+              <form id="chat-send-form" class="chat-form">
+                <label for="chat-input" class="visually-hidden">Сообщение в чат</label>
+                <input type="text" id="chat-input" placeholder="Написать участникам..." maxlength="500" autocomplete="off">
+                <button type="submit" class="btn btn--primary">Отправить</button>
+              </form>
+            </article>
+          </div>
+
+          <!-- TAB: MEMBERS & MODERATION -->
+          <div id="room-tab-members" class="room-tabpanel" hidden>
+            <article class="card">
+              <div class="card-header">
+                <h3 class="card-title">Участники комнаты</h3>
+                <button type="button" id="open-invite-friend-btn" class="btn btn--secondary btn--sm">Пригласить друга</button>
+              </div>
+              <div id="room-members-list" class="stack-list"></div>
+            </article>
+
+            <article id="room-moderation-card" class="card" hidden>
+              <div class="card-header">
+                <h3 class="card-title">Заблокированные участники</h3>
+              </div>
+              <div id="room-banned-list" class="stack-list"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- SECTION: FRIENDS -->
+        <section id="section-friends" class="view-section" hidden>
+          <article class="card">
+            <div class="card-header">
+              <h2 class="card-title">Найти друзей</h2>
+            </div>
+            <search>
+              <form id="friend-search-form" class="inline-form">
+                <div class="field field--grow">
+                  <label for="friend-search-input">Логин или имя пользователя</label>
+                  <input type="search" id="friend-search-input" placeholder="Например, alex_runner" autocorrect="off" autocapitalize="none" spellcheck="false">
+                </div>
+                <button type="submit" class="btn btn--primary">Поиск</button>
+              </form>
+            </search>
+            <div id="friend-search-results" class="stack-list"></div>
+          </article>
+
+          <div class="hub-grid">
+            <article class="card">
+              <div class="card-header"><h2 class="card-title">Входящие заявки</h2></div>
+              <div id="friend-requests-in" class="stack-list"></div>
+            </article>
+            <article class="card">
+              <div class="card-header"><h2 class="card-title">Мои друзья</h2></div>
+              <div id="friends-list" class="stack-list"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- SECTION: PROFILE & SETTINGS -->
+        <section id="section-profile" class="view-section" hidden>
+          <div class="hub-grid">
+            <article class="card">
+              <div class="card-header"><h2 class="card-title">Профиль бегуна</h2></div>
+              <form id="profile-form" novalidate>
+                <div class="field">
+                  <label for="prof-display-name">Отображаемое имя</label>
+                  <input type="text" id="prof-display-name" maxlength="64">
+                </div>
+                <div class="field">
+                  <label for="prof-bio">О себе</label>
+                  <input type="text" id="prof-bio" maxlength="160">
+                </div>
+                <div class="two-cols">
+                  <div class="field">
+                    <label for="prof-activity">Активность</label>
+                    <input type="text" id="prof-activity" value="Бег" maxlength="32">
+                  </div>
+                  <div class="field">
+                    <label for="prof-weight">Вес (кг) — для калорий</label>
+                    <input type="number" id="prof-weight" min="25" max="300" step="0.5" value="70">
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="prof-color">Цвет трека</label>
+                  <select id="prof-color">
+                    <option value="#22C55E">Изумрудный (#22C55E)</option>
+                    <option value="#38BDF8">Небесный (#38BDF8)</option>
+                    <option value="#A855F7">Фиолетовый (#A855F7)</option>
+                    <option value="#F59E0B">Янтарный (#F59E0B)</option>
+                    <option value="#EF4444">Алый (#EF4444)</option>
+                    <option value="#EC4899">Розовый (#EC4899)</option>
+                  </select>
+                </div>
+                <button type="submit" class="btn btn--primary btn--full">Сохранить профиль</button>
+              </form>
+            </article>
+
+            <div class="stack-col">
+              <article class="card">
+                <div class="card-header"><h2 class="card-title">Настройки приложения</h2></div>
+                <div class="field">
+                  <label for="settings-server-url">Адрес сервера (на лету)</label>
+                  <input type="url" id="settings-server-url" autocorrect="off" autocapitalize="none" spellcheck="false">
+                </div>
+                <div class="inline-form-actions">
+                  <button type="button" id="settings-apply-url-btn" class="btn btn--secondary">Применить адрес</button>
+                  <button type="button" id="settings-ping-btn" class="btn btn--secondary">Пинг</button>
+                </div>
+                <div class="divider"></div>
+                <label class="switch-row" for="settings-beta-toggle">
+                  <span>
+                    <strong>Бета-режим</strong>
+                    <span class="muted-text block-text">Симулятор GPS, «Вброс флеша», датчик пульса</span>
+                  </span>
+                  <input type="checkbox" id="settings-beta-toggle">
+                </label>
+                <div class="divider"></div>
+                <button type="button" id="logout-all-btn" class="btn btn--danger-outline btn--full">Выйти со всех устройств</button>
+              </article>
+
+              <article class="card">
+                <div class="card-header">
+                  <h2 class="card-title">Скачать нативные клиенты</h2>
+                </div>
+                <p class="muted-text">Актуальные сборки автоматически собираются в GitHub Actions и публикуются в релизе <code>latest</code>.</p>
+                <div class="download-actions">
+                  <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Android.apk" target="_blank" rel="noopener noreferrer" class="btn btn--primary">
+                    Android (.apk)
+                  </a>
+                  <a href="https://github.com/techno-c-a-t/SyncMate/releases/download/latest/SyncMate-Desktop.zip" target="_blank" rel="noopener noreferrer" class="btn btn--secondary">
+                    ПК-версия (.zip)
+                  </a>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE ROOM -->
+  <dialog id="create-room-dialog" class="modal-dialog" closedby="any" aria-labelledby="create-room-title">
+    <form id="create-room-form" class="modal-card" novalidate>
+      <div class="modal-head">
+        <h2 id="create-room-title" class="card-title">Создать комнату</h2>
+        <button type="button" id="close-create-room-btn" class="btn btn--ghost btn--sm" aria-label="Закрыть окно">✕</button>
+      </div>
+      <div class="field">
+        <label for="new-room-title">Название комнаты</label>
+        <input type="text" id="new-room-title" required maxlength="80" placeholder="Утренняя пробежка 5 км">
+      </div>
+      <div class="two-cols">
+        <div class="field">
+          <label for="new-room-mode">Режим</label>
+          <select id="new-room-mode">
+            <option value="NORMAL">Обычный (с паузами)</option>
+            <option value="MARATHON">Марафон (без пауз)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="new-room-interval">Интервал тика</label>
+          <select id="new-room-interval">
+            <option value="1">1 сек</option>
+            <option value="2" selected>2 сек</option>
+            <option value="5">5 сек</option>
+            <option value="10">10 сек</option>
+          </select>
+        </div>
+      </div>
+      <div class="two-cols">
+        <div class="field">
+          <label for="new-room-goal-type">Тип цели</label>
+          <select id="new-room-goal-type">
+            <option value="NONE">Без автофиниша</option>
+            <option value="DISTANCE_METERS">Дистанция (м)</option>
+            <option value="DURATION_SEC">Время (сек)</option>
+            <option value="CALORIES">Калории (ккал)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="new-room-goal-val">Значение цели</label>
+          <input type="number" id="new-room-goal-val" min="1" step="1" placeholder="5000">
+        </div>
+      </div>
+      <div class="field">
+        <label for="new-room-goal-text">Описание цели</label>
+        <input type="text" id="new-room-goal-text" maxlength="120" placeholder="Например: Лёгкий темп 5:30/км">
+      </div>
+      <label class="switch-row" for="new-room-public">
+        <span>Открытая комната (видна всем в поиске)</span>
+        <input type="checkbox" id="new-room-public" checked>
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="cancel-create-room-btn" class="btn btn--secondary">Отмена</button>
+        <button type="submit" class="btn btn--primary">Создать</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: ROOM PREVIEW / INVITE FRIEND -->
+  <dialog id="info-dialog" class="modal-dialog" closedby="any" aria-labelledby="info-dialog-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="info-dialog-title" class="card-title">Информация</h2>
+        <button type="button" id="close-info-dialog-btn" class="btn btn--ghost btn--sm" aria-label="Закрыть окно">✕</button>
+      </div>
+      <div id="info-dialog-body" class="stack-list"></div>
+      <div id="info-dialog-actions" class="modal-actions"></div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
