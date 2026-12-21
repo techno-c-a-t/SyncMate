@@ -156,7 +156,8 @@ public class HistoryService {
                         p.getLat(),
                         p.getLon(),
                         p.getRecordedAt().toEpochMilli(),
-                        p.getAltitudeM() != null ? p.getAltitudeM().floatValue() : null
+                        p.getAltitudeM() != null ? p.getAltitudeM().floatValue() : null,
+                        p.isBreakBefore()
                 ))
                 .toList();
     }
@@ -185,6 +186,7 @@ public class HistoryService {
                 r.getInviteCode(),
                 r.getStatus().name(),
                 r.getRoomMode().name(),
+                r.getActivityType().name(),
                 r.getGoalType().name(),
                 r.getGoalValue(),
                 r.getStartedAt(),
@@ -218,6 +220,7 @@ public class HistoryService {
                 r.getInviteCode(),
                 r.getStatus().name(),
                 r.getRoomMode().name(),
+                r.getActivityType().name(),
                 r.getGoalType().name(),
                 r.getGoalValue(),
                 r.getStartedAt(),

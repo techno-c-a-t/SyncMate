@@ -56,6 +56,9 @@ public class RoomInviteService {
         if (!friendService.areFriends(senderId, friendUserId)) {
             throw new RoomAccessDeniedException("Приглашения можно отправлять только друзьям");
         }
+        if (room.getStatus() == RoomStatus.FINISHED) {
+            throw new InvalidRoomStateException("Тренировка в этой комнате уже завершена");
+        }
         if (room.isEntryClosed()) {
             throw new InvalidRoomStateException("Вход в комнату закрыт владельцем");
         }
@@ -81,7 +84,9 @@ public class RoomInviteService {
 
         return roomInviteRepository.findByRecipient_IdAndStatusOrderByCreatedAtDesc(userId, InviteStatus.PENDING)
                 .stream()
-                .filter(inv -> !inv.getRoom().isEntryClosed() && !inv.getRoom().isBanned(user))
+                .filter(inv -> inv.getRoom().getStatus() != RoomStatus.FINISHED
+                        && !inv.getRoom().isEntryClosed()
+                        && !inv.getRoom().isBanned(user))
                 .map(RoomInviteResponse::fromEntity)
                 .toList();
     }

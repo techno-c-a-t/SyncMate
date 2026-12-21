@@ -16,6 +16,8 @@ public record CreateRoomRequest(
 
     String roomMode,
 
+    String activityType,
+
     String goalType,
 
     Double goalValue,
@@ -23,4 +25,19 @@ public record CreateRoomRequest(
     Double goalLat,
 
     Double goalLon
-) {}
+) {
+    public CreateRoomRequest(
+            String title,
+            Long ownerId,
+            String goal,
+            Boolean isPublic,
+            Integer broadcastIntervalSec,
+            String roomMode,
+            String goalType,
+            Double goalValue,
+            Double goalLat,
+            Double goalLon
+    ) {
+        this(title, ownerId, goal, isPublic, broadcastIntervalSec, roomMode, null, goalType, goalValue, goalLat, goalLon);
+    }
+}

@@ -12,6 +12,7 @@ public record ChatMessageResponse(
         String senderDisplayName,
         String senderAvatarColor,
         String content,
+        String clientMessageId,
         Instant createdAt
 ) {
     public static ChatMessageResponse fromEntity(ChatMessage message) {
@@ -23,6 +24,7 @@ public record ChatMessageResponse(
                 message.getSender().getDisplayName(),
                 message.getSender().getAvatarColor() != null ? message.getSender().getAvatarColor() : "#22C55E",
                 message.getContent(),
+                message.getClientMessageId(),
                 message.getCreatedAt()
         );
     }

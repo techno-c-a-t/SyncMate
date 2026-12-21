@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.syncmate.mobile.geo.LocationTracker
 import com.syncmate.mobile.geo.StepCounterTracker
 import com.syncmate.mobile.model.ChatMessageData
+import com.syncmate.mobile.model.ActivityType
+import com.syncmate.mobile.model.FailedChatMessage
 import com.syncmate.mobile.model.FriendRequestsData
 import com.syncmate.mobile.model.GeoMode
 import com.syncmate.mobile.model.GoalType
@@ -33,7 +35,6 @@ import com.syncmate.mobile.service.WorkoutDaemonBridge
 import com.syncmate.mobile.service.WorkoutTrackingService
 import com.syncmate.mobile.ui.components.formatStructuredGoal
 import com.syncmate.telemetry.proto.TelemetryAckProto
-import com.syncmate.telemetry.proto.TelemetryPointProto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -66,6 +67,25 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     private val locationTracker = LocationTracker(appContext, viewModelScope, stepCounterTracker)
 
     private var roomPollJob: Job? = null
+    private var previewRoomJob: Job? = null
+    private var historyTrackJob: Job? = null
+    private var finishPersonalJob: Job? = null
+    private val telemetryWarnings = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var roomSessionSeq: Long = 0L
+
+    @Volatile
+    private var chatCursorId: Long? = null
+
+    @Volatile
+    private var previewRoomSeq: Long = 0L
+
+    @Volatile
+    private var historyTrackSeq: Long = 0L
+
+    @Volatile
+    private var autoStartedRoomId: Long? = null
 
     @Volatile
     private var pendingStartRealGps: Boolean = false
@@ -73,22 +93,36 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     @Volatile
     private var pendingGoogleRedirectUri: String? = null
 
-    private val daemonBatchSender: (roomId: Long, schemaVersion: Int, points: List<TelemetryPointProto>) -> Boolean =
-        { roomId, schemaVersion, points ->
-            if (_uiState.value.currentRoom?.id == roomId && wsClient.isConnected()) {
-                wsClient.sendTelemetryBatch(schemaVersion, points)
-            } else {
-                false
-            }
-        }
+    private fun isRoomSessionActive(roomId: Long, seq: Long): Boolean {
+        val state = _uiState.value
+        return !state.leavingRoom && roomSessionSeq == seq && state.currentRoom?.id == roomId
+    }
 
-    private val daemonPersonalFinishedCallback: (roomId: Long, finishReason: String) -> Unit =
-        { roomId, reason ->
-            if (_uiState.value.currentRoom?.id == roomId) {
-                showToast("Личный финиш", formatFinishReason(reason))
-                fetchInitialTelemetrySnapshot(roomId)
+    private val daemonAck: (Long, TelemetryAckProto) -> Unit = { roomId, ack ->
+        val seq = roomSessionSeq
+        if (isRoomSessionActive(roomId, seq)) {
+            if (ack.personalFinished) {
+                showToast("Личный финиш", formatFinishReason(ack.finishReason))
+                fetchInitialTelemetrySnapshot(roomId, seq)
+            } else if (ack.rejectedCount > 0 && telemetryWarnings.add("POINT_REJECTED")) {
+                showToast("GPS", "Часть точек пропущена. Запись продолжается.")
+            } else if (ack.rejectedCount == 0 && ack.acceptedCount > 0) {
+                telemetryWarnings.clear()
             }
         }
+    }
+
+    private val daemonOutboxDrainedForFinish: (Long) -> Unit = { roomId ->
+        val seq = roomSessionSeq
+        if (isRoomSessionActive(roomId, seq) &&
+            _uiState.value.finishPendingUpload &&
+            finishPersonalJob?.isActive != true
+        ) {
+            finishPersonalJob = viewModelScope.launch {
+                executeFinishPersonal(roomId, seq, manualTrigger = false)
+            }
+        }
+    }
 
     private val sessionUpdatedCallback: (UserSession?) -> Unit = { updatedSession ->
         _uiState.update { it.copy(session = updatedSession) }
@@ -120,7 +154,9 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
                 hasNotificationPermission = hasNotifPerm,
                 betaMode = persistedBeta,
                 daemonRunning = initialDaemon.running,
-                trackingActive = initialDaemon.running && !initialDaemon.paused,
+                trackingActive = initialDaemon.running && !initialDaemon.paused && !initialDaemon.finishPendingUpload,
+                finishPendingUpload = initialDaemon.finishPendingUpload,
+                autoStartFailed = initialDaemon.sensorInitFailed,
                 localStepsCount = initialDaemon.localSteps,
                 geoMode = if (initialDaemon.running) initialDaemon.geoMode else GeoMode.REAL_GPS,
                 telemetrySchemaVersion = if (initialDaemon.running) initialDaemon.schemaVersion else 2,
@@ -129,21 +165,28 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         }
 
         WorkoutDaemonBridge.onSessionChanged = sessionUpdatedCallback
-        WorkoutDaemonBridge.batchSender = daemonBatchSender
-        WorkoutDaemonBridge.onPersonalFinishedFromServer = daemonPersonalFinishedCallback
+        WorkoutDaemonBridge.onBatchAck = daemonAck
+        WorkoutDaemonBridge.onOutboxDrainedForFinish = daemonOutboxDrainedForFinish
 
         viewModelScope.launch {
             WorkoutDaemonBridge.state.collect { daemon ->
                 _uiState.update { state ->
-                    val nextGpsText = if (daemon.running || state.daemonRunning) {
+                    val nextGpsText = if (daemon.running || state.daemonRunning || daemon.sensorInitFailed) {
                         daemon.gpsStatusText
                     } else {
                         state.gpsStatusText
                     }
                     state.copy(
                         daemonRunning = daemon.running,
-                        trackingActive = daemon.running && !daemon.paused,
+                        trackingActive = daemon.running && !daemon.paused && !daemon.finishPendingUpload,
+                        finishPendingUpload = daemon.finishPendingUpload || (state.finishPendingUpload && daemon.running),
+                        autoStartFailed = when {
+                            daemon.sensorInitFailed -> true
+                            daemon.running -> false
+                            else -> state.autoStartFailed
+                        },
                         localStepsCount = daemon.localSteps,
+                        offlineGpsPoints = daemon.offlinePoints,
                         gpsStatusText = nextGpsText
                     )
                 }
@@ -194,9 +237,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         val currentRoomId = _uiState.value.currentRoom?.id
         _uiState.update { it.copy(serverBaseUrl = normalized, pingStatus = null, wsConnected = false) }
         if (currentRoomId != null && _uiState.value.session != null) {
+            val seq = roomSessionSeq
             wsClient.disconnect()
-            connectWebSocket(currentRoomId)
-            fetchInitialTelemetrySnapshot(currentRoomId)
+            connectWebSocket(currentRoomId, seq)
+            fetchInitialTelemetrySnapshot(currentRoomId, seq)
         }
         if (_uiState.value.session != null) {
             onAuthPing()
@@ -431,6 +475,7 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         isPublic: Boolean,
         broadcastIntervalSec: Int,
         roomMode: RoomMode,
+        activityType: ActivityType,
         goalType: GoalType,
         goalValue: Double?
     ) {
@@ -448,6 +493,7 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
                     isPublic = isPublic,
                     broadcastIntervalSec = validInterval,
                     roomMode = roomMode,
+                    activityType = activityType,
                     goalType = goalType,
                     goalValue = goalValue
                 )
@@ -458,23 +504,48 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onPreviewRoom(inviteCode: String) {
-        val code = inviteCode.trim()
+        val code = inviteCode.trim().uppercase()
         if (code.isEmpty()) {
+            onClearRoomPreview()
             showToast("Поиск комнаты", "Введите инвайт-код", isError = true)
             return
         }
-        runAction(showLoading = true) {
-            val room = withContext(Dispatchers.IO) { api.getRoomByCode(code) }
-            _uiState.update { it.copy(previewRoom = room) }
+        previewRoomJob?.cancel()
+        val seq = ++previewRoomSeq
+        _uiState.update { it.copy(previewRoom = null, previewQueryCode = code, isLoading = true) }
+        previewRoomJob = viewModelScope.launch {
+            try {
+                val room = withContext(Dispatchers.IO) { api.getRoomByCode(code) }
+                if (seq != previewRoomSeq) return@launch
+                _uiState.update { it.copy(previewRoom = room, previewQueryCode = code) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (seq != previewRoomSeq) return@launch
+                _uiState.update { it.copy(previewRoom = null, previewQueryCode = null) }
+                showToast("Поиск комнаты", formatError(e), isError = true)
+            } finally {
+                if (seq == previewRoomSeq) {
+                    _uiState.update { it.copy(isLoading = false) }
+                }
+            }
         }
     }
 
+    override fun onClearRoomPreview() {
+        previewRoomJob?.cancel()
+        previewRoomJob = null
+        previewRoomSeq++
+        _uiState.update { it.copy(previewRoom = null, previewQueryCode = null) }
+    }
+
     override fun onJoinRoom(inviteCode: String) {
-        val code = inviteCode.trim()
+        val code = inviteCode.trim().uppercase()
         if (code.isEmpty()) {
             showToast("Вход в комнату", "Введите инвайт-код", isError = true)
             return
         }
+        onClearRoomPreview()
         runAction(showLoading = true) {
             val room = withContext(Dispatchers.IO) { api.joinRoom(code) }
             enterRoom(room)
@@ -516,28 +587,87 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onRefreshRoom() {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = false) {
-            syncRoomState(roomId, silent = false)
-            fetchInitialTelemetrySnapshot(roomId)
+            syncRoomState(roomId, seq, silent = false)
+            fetchInitialTelemetrySnapshot(roomId, seq)
         }
+    }
+
+    private suspend fun flushBeforeAction(roomId: Long, seq: Long) {
+        check(WorkoutDaemonBridge.flushBeforeAction?.invoke(roomId) != false) {
+            "Дождитесь отправки точек GPS и повторите действие."
+        }
+        check(isRoomSessionActive(roomId, seq)) { "Комната изменилась" }
     }
 
     override fun onLeaveRoom() {
         val roomId = _uiState.value.currentRoom?.id ?: return
-        runAction(showLoading = true) {
-            withContext(Dispatchers.IO) {
-                runCatching { api.leaveRoom(roomId) }
+        if (_uiState.value.leavingRoom) return
+        val startSeq = roomSessionSeq
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                flushBeforeAction(roomId, startSeq)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false) }
+                showToast("Выход из комнаты", formatError(e), isError = true)
+                return@launch
             }
-            exitRoomLocal(stopDaemon = true)
-            showToast("Выход из комнаты", "Вы покинули комнату")
-            onLoadPublicRooms(_uiState.value.publicRoomsPage, _uiState.value.publicSearchQuery)
+
+            // Enter explicit "leaving" state: stop GPS immediately, cancel polling and WS, invalidate older responses
+            val leavingSeq = ++roomSessionSeq
+            roomPollJob?.cancel()
+            roomPollJob = null
+            wsClient.disconnect()
+            stopTrackingInternal()
+            _uiState.update { it.copy(leavingRoom = true, wsConnected = false) }
+
+            try {
+                withContext(Dispatchers.IO) { api.leaveRoom(roomId) }
+                if (roomSessionSeq != leavingSeq) return@launch
+                exitRoomLocal(stopDaemon = true)
+                showToast("Выход из комнаты", "Вы покинули комнату")
+                onLoadPublicRooms(_uiState.value.publicRoomsPage, _uiState.value.publicSearchQuery)
+            } catch (e: Exception) {
+                if (roomSessionSeq != leavingSeq) return@launch
+                // Reconcile uncertain network result against /rooms/my
+                val activeAfter = withContext(Dispatchers.IO) {
+                    runCatching { api.getMyActiveRoom() }.getOrNull()
+                }
+                if (roomSessionSeq != leavingSeq) return@launch
+                val confirmedLeft = activeAfter == null && e is ApiException && e.statusCode in setOf(403, 404)
+                if (confirmedLeft || (activeAfter != null && activeAfter.id != roomId)) {
+                    if (activeAfter != null) {
+                        enterRoom(activeAfter)
+                    } else {
+                        exitRoomLocal(stopDaemon = true)
+                        onLoadPublicRooms(_uiState.value.publicRoomsPage, _uiState.value.publicSearchQuery)
+                    }
+                    return@launch
+                }
+                // Still in room or network down: restore polling/WS so user can retry safely
+                val resumeSeq = ++roomSessionSeq
+                _uiState.update { it.copy(leavingRoom = false, manualTrackingStopped = true) }
+                connectWebSocket(roomId, resumeSeq)
+                startRoomPolling(roomId, resumeSeq)
+                showToast(
+                    "Выход не подтверждён",
+                    "Запись GPS остановлена. Проверьте соединение и повторите выход.",
+                    isError = true
+                )
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
+            }
         }
     }
 
     override fun onStartWorkout() {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) { api.startWorkout(roomId) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             showToast("Тренировка началась", "Можно включать передачу GPS-трека")
         }
@@ -545,17 +675,21 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onFinishWorkout() {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
+            flushBeforeAction(roomId, seq)
             val updated = withContext(Dispatchers.IO) { api.finishWorkout(roomId) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             stopTrackingInternal()
             _uiState.update { it.copy(currentRoom = updated) }
-            fetchInitialTelemetrySnapshot(roomId)
+            fetchInitialTelemetrySnapshot(roomId, seq)
             showToast("Тренировка завершена", "Итоги сохранены")
         }
     }
 
     override fun onUpdateGoal(goal: String, goalType: GoalType, goalValue: Double?) {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) {
                 api.updateGoal(
@@ -565,6 +699,7 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
                     goalValue = goalValue
                 )
             }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             val goalText = updated.goal?.takeIf { it.isNotBlank() }
                 ?: formatStructuredGoal(updated.goalType, updated.goalValue)
@@ -575,9 +710,11 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onUpdateBroadcastInterval(intervalSec: Int) {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         val validated = SyncMateApi.normalizeBroadcastInterval(intervalSec)
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) { api.updateBroadcastInterval(roomId, validated) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             if (WorkoutDaemonBridge.state.value.running) {
                 WorkoutTrackingService.updateConfig(
@@ -591,8 +728,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onToggleEntryClosed(entryClosed: Boolean) {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) { api.setEntryClosed(roomId, entryClosed) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             showToast("Вход в комнату", if (updated.entryClosed) "Вход закрыт" else "Вход открыт")
         }
@@ -600,8 +739,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onKickUser(targetUserId: Long) {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) { api.kickUser(roomId, targetUserId) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             showToast("Модерация", "Участник исключён")
         }
@@ -609,8 +750,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onBanUser(targetUserId: Long) {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) { api.banUser(roomId, targetUserId) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             showToast("Модерация", "Участник заблокирован")
         }
@@ -618,8 +761,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onUnbanUser(targetUserId: Long) {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) { api.unbanUser(roomId, targetUserId) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             showToast("Модерация", "Блокировка снята")
         }
@@ -627,8 +772,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     override fun onTransferOwner(newOwnerId: Long) {
         val roomId = _uiState.value.currentRoom?.id ?: return
+        val seq = roomSessionSeq
         runAction(showLoading = true) {
             val updated = withContext(Dispatchers.IO) { api.transferOwner(roomId, newOwnerId) }
+            if (!isRoomSessionActive(roomId, seq)) return@runAction
             _uiState.update { it.copy(currentRoom = updated) }
             showToast("Владелец изменён", "Новый владелец: ${updated.ownerUsername}")
         }
@@ -645,15 +792,64 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     override fun onSendChatMessage(content: String) {
         val roomId = _uiState.value.currentRoom?.id ?: return
         val clean = content.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() || _uiState.value.leavingRoom) return
+        sendChatInternal(roomId, roomSessionSeq, clean, retryLocalId = null)
+    }
+
+    override fun onRetryChatMessage(localId: String) {
+        val roomId = _uiState.value.currentRoom?.id ?: return
+        val item = _uiState.value.failedChatMessages.firstOrNull { it.localId == localId } ?: return
+        if (item.retrying || _uiState.value.leavingRoom) return
+        _uiState.update { state ->
+            state.copy(
+                failedChatMessages = state.failedChatMessages.map {
+                    if (it.localId == localId) it.copy(retrying = true) else it
+                }
+            )
+        }
+        sendChatInternal(roomId, roomSessionSeq, item.content, retryLocalId = localId)
+    }
+
+    override fun onDismissFailedChatMessage(localId: String) {
+        _uiState.update { state ->
+            state.copy(failedChatMessages = state.failedChatMessages.filterNot { it.localId == localId })
+        }
+    }
+
+    private fun sendChatInternal(roomId: Long, seq: Long, clean: String, retryLocalId: String?) {
+        val clientMessageId = retryLocalId ?: java.util.UUID.randomUUID().toString()
         viewModelScope.launch {
             try {
-                val sent = withContext(Dispatchers.IO) { api.sendChatMessage(roomId, clean) }
+                val sent = withContext(Dispatchers.IO) {
+                    api.sendChatMessage(roomId, clean, clientMessageId)
+                }
+                if (!isRoomSessionActive(roomId, seq)) return@launch
+                // Merge POST response by ID without advancing chatCursorId so earlier messages from peers are never skipped
                 _uiState.update { state ->
-                    state.copy(chatMessages = mergeMessages(state.chatMessages, listOf(sent)))
+                    val nextFailed = state.failedChatMessages.filterNot { it.localId == clientMessageId }
+                    state.copy(
+                        chatMessages = mergeMessages(state.chatMessages, listOf(sent)),
+                        failedChatMessages = nextFailed
+                    )
                 }
             } catch (e: Exception) {
-                showToast("Чат", formatError(e), isError = true)
+                if (!isRoomSessionActive(roomId, seq)) return@launch
+                val errText = formatError(e)
+                _uiState.update { state ->
+                    val nextFailed = if (retryLocalId != null) {
+                        state.failedChatMessages.map {
+                            if (it.localId == retryLocalId) it.copy(error = errText, retrying = false) else it
+                        }
+                    } else {
+                        state.failedChatMessages + FailedChatMessage(
+                            localId = clientMessageId,
+                            content = clean,
+                            error = errText
+                        )
+                    }
+                    state.copy(failedChatMessages = nextFailed)
+                }
+                showToast("Чат", errText, isError = true)
             }
         }
     }
@@ -696,6 +892,7 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     override fun onToggleTracking(enable: Boolean) {
         if (!enable) {
             pendingStartRealGps = false
+            _uiState.update { it.copy(manualTrackingStopped = true, autoStartFailed = false) }
             stopTrackingInternal()
             return
         }
@@ -706,6 +903,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         }
         if (room.status != RoomStatus.TRAINING) {
             showToast("Телеметрия", "GPS-трекинг доступен только во время активной тренировки", isError = true)
+            return
+        }
+        if (_uiState.value.finishPendingUpload) {
+            showToast("Личный финиш", "Финиш ожидает выгрузки точек GPS", isError = true)
             return
         }
         val myParticipant = findMyParticipant(_uiState.value.telemetrySnapshot)
@@ -722,55 +923,165 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
             showToast("Геолокация", "Выдайте разрешение на доступ к GPS", isError = true)
             return
         }
+        _uiState.update { it.copy(manualTrackingStopped = false, autoStartFailed = false, personalFinishFailed = false) }
         if (!wsClient.isConnected()) {
-            connectWebSocket(room.id)
+            connectWebSocket(room.id, roomSessionSeq)
         }
         startTrackingInternal(_uiState.value.geoMode)
     }
 
+    override fun onAutoStartTracking() {
+        val state = _uiState.value
+        val room = state.currentRoom ?: return
+        if (state.betaMode || state.leavingRoom || state.manualTrackingStopped || state.finishPendingUpload) return
+        if (room.status != RoomStatus.TRAINING || state.trackingActive || !state.hasLocationPermission) return
+        val myParticipant = findMyParticipant(state.telemetrySnapshot)
+        if (myParticipant?.isPaused == true || myParticipant?.personalFinished == true) return
+        if (autoStartedRoomId == room.id) return
+
+        autoStartedRoomId = room.id
+        if (state.geoMode != GeoMode.REAL_GPS) {
+            onSelectGeoMode(GeoMode.REAL_GPS)
+        }
+        val started = startTrackingInternal(GeoMode.REAL_GPS)
+        if (!started) {
+            _uiState.update { it.copy(autoStartFailed = true) }
+        }
+    }
+
     override fun onPausePersonal() {
         val room = _uiState.value.currentRoom ?: return
+        val seq = roomSessionSeq
+        if (_uiState.value.finishPendingUpload) return
         if (room.status != RoomStatus.TRAINING) {
             showToast("Пауза", "Доступно только во время активной тренировки", isError = true)
             return
         }
         runAction(showLoading = false) {
+            flushBeforeAction(room.id, seq)
             withContext(Dispatchers.IO) { api.pausePersonal(room.id) }
+            if (!isRoomSessionActive(room.id, seq)) return@runAction
             if (WorkoutDaemonBridge.state.value.running) {
                 WorkoutTrackingService.sendAction(appContext, WorkoutTrackingService.ACTION_PAUSE)
             }
-            fetchInitialTelemetrySnapshot(room.id)
+            _uiState.update { it.copy(personalFinishFailed = false) }
+            fetchInitialTelemetrySnapshot(room.id, seq)
             showToast("Пауза", "Тренировка на паузе, GPS отключён для экономии батареи")
         }
     }
 
     override fun onResumePersonal() {
         val room = _uiState.value.currentRoom ?: return
+        val seq = roomSessionSeq
         if (room.status != RoomStatus.TRAINING) {
             showToast("Возобновление", "Доступно только во время активной тренировки", isError = true)
             return
         }
         runAction(showLoading = false) {
             withContext(Dispatchers.IO) { api.resumePersonal(room.id) }
+            if (!isRoomSessionActive(room.id, seq)) return@runAction
+            _uiState.update { it.copy(manualTrackingStopped = false, autoStartFailed = false, personalFinishFailed = false) }
             val daemon = WorkoutDaemonBridge.state.value
             if (daemon.running && daemon.paused) {
                 WorkoutTrackingService.sendAction(appContext, WorkoutTrackingService.ACTION_RESUME)
             } else if (!daemon.running) {
                 startTrackingInternal(_uiState.value.geoMode)
             }
-            fetchInitialTelemetrySnapshot(room.id)
+            fetchInitialTelemetrySnapshot(room.id, seq)
             showToast("Тренировка продолжена", "GPS-трекинг возобновлён")
         }
     }
 
     override fun onFinishPersonal() {
         val room = _uiState.value.currentRoom ?: return
-        runAction(showLoading = true) {
-            withContext(Dispatchers.IO) { api.finishPersonal(room.id) }
-            stopTrackingInternal()
-            syncRoomState(room.id, silent = true)
-            fetchInitialTelemetrySnapshot(room.id)
-            showToast("Личный финиш", "Ваши результаты зафиксированы, GPS остановлен")
+        val seq = roomSessionSeq
+        if (_uiState.value.leavingRoom) return
+        if (finishPersonalJob?.isActive == true) return
+        finishPersonalJob = viewModelScope.launch {
+            executeFinishPersonal(room.id, seq, manualTrigger = true)
+        }
+    }
+
+    private suspend fun executeFinishPersonal(roomId: Long, seq: Long, manualTrigger: Boolean) {
+        _uiState.update { it.copy(isLoading = manualTrigger) }
+        try {
+            // Freeze GPS collection immediately at press time while KEEPING the service, outbox, and uploadId alive
+            val daemon = WorkoutDaemonBridge.state.value
+            if (daemon.running && daemon.roomId == roomId && !daemon.finishPendingUpload) {
+                val directFreeze = WorkoutDaemonBridge.freezeForFinish
+                if (directFreeze != null) {
+                    directFreeze(roomId)
+                } else {
+                    WorkoutTrackingService.sendAction(appContext, WorkoutTrackingService.ACTION_FREEZE_FOR_FINISH)
+                }
+                _uiState.update {
+                    it.copy(
+                        trackingActive = false,
+                        finishPendingUpload = true,
+                        manualTrackingStopped = true,
+                        personalFinishFailed = false
+                    )
+                }
+            }
+
+            // Stage 1: Drain GPS outbox BEFORE calling finish-personal.
+            // If offline, NEVER call stopTrackingInternal() — preserve outbox + uploadId for automatic/manual retry!
+            val flushed = try {
+                flushBeforeAction(roomId, seq)
+                true
+            } catch (e: Exception) {
+                if (isRoomSessionActive(roomId, seq)) {
+                    val queued = WorkoutDaemonBridge.state.value.offlinePoints
+                    _uiState.update {
+                        it.copy(
+                            finishPendingUpload = true,
+                            personalFinishFailed = false,
+                            trackingActive = false,
+                            manualTrackingStopped = true
+                        )
+                    }
+                    if (manualTrigger) {
+                        val queueNote = if (queued > 0) "в очереди $queued точек" else "ожидание выгрузки точек"
+                        showToast(
+                            "Финиш ожидает отправки",
+                            "Запись GPS остановлена ($queueNote). Финиш отправится автоматически при появлении сети.",
+                            isError = true
+                        )
+                    }
+                }
+                false
+            }
+            if (!flushed || !isRoomSessionActive(roomId, seq)) return
+
+            // Stage 2: Outbox is confirmed empty — now invoke POST /finish-personal
+            try {
+                withContext(Dispatchers.IO) { api.finishPersonal(roomId) }
+                if (!isRoomSessionActive(roomId, seq)) return
+                stopTrackingInternal()
+                _uiState.update { it.copy(finishPendingUpload = false, personalFinishFailed = false) }
+                syncRoomState(roomId, seq, silent = true)
+                fetchInitialTelemetrySnapshot(roomId, seq)
+                showToast("Личный финиш", "Ваши результаты зафиксированы, GPS остановлен")
+            } catch (e: Exception) {
+                if (isRoomSessionActive(roomId, seq)) {
+                    // Safe to stop daemon here because outbox is already empty & confirmed
+                    stopTrackingInternal()
+                    _uiState.update {
+                        it.copy(
+                            finishPendingUpload = false,
+                            personalFinishFailed = true,
+                            manualTrackingStopped = true
+                        )
+                    }
+                    showToast(
+                        "Личный финиш не подтверждён",
+                        "${formatError(e)}. Точки отправлены, запись остановлена — повторите финиш.",
+                        isError = true
+                    )
+                }
+            }
+        } finally {
+            _uiState.update { it.copy(isLoading = false) }
         }
     }
 
@@ -785,7 +1096,7 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
             return
         }
         if (!wsClient.isConnected()) {
-            connectWebSocket(room.id)
+            connectWebSocket(room.id, roomSessionSeq)
             showToast("WebSocket", "Переподключение WS, повторите вброс через секунду", isError = true)
             return
         }
@@ -993,8 +1304,15 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
 
     // --- History ---
 
+    private fun cancelHistoryTrackRequest() {
+        historyTrackSeq++
+        historyTrackJob?.cancel()
+        historyTrackJob = null
+    }
+
     override fun onLoadHistory(page: Int) {
         if (_uiState.value.session == null) return
+        cancelHistoryTrackRequest()
         viewModelScope.launch {
             try {
                 val res = withContext(Dispatchers.IO) { api.getHistory(page.coerceAtLeast(0), 12) }
@@ -1015,8 +1333,11 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onOpenHistoryDetail(roomId: Long) {
+        cancelHistoryTrackRequest()
+        val seq = historyTrackSeq
         runAction(showLoading = true) {
             val detail = withContext(Dispatchers.IO) { api.getHistoryDetail(roomId) }
+            if (seq != historyTrackSeq) return@runAction
             val myId = _uiState.value.session?.userId
             _uiState.update {
                 it.copy(
@@ -1029,15 +1350,22 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCloseHistoryDetail() {
+        cancelHistoryTrackRequest()
         _uiState.update { it.copy(historyDetail = null, historyTrack = emptyList()) }
     }
 
     override fun onSelectHistoryTrack(roomId: Long, userId: Long) {
-        viewModelScope.launch {
+        cancelHistoryTrackRequest()
+        val seq = historyTrackSeq
+        historyTrackJob = viewModelScope.launch {
             try {
                 val pts = withContext(Dispatchers.IO) { api.getHistoryTrack(roomId, userId) }
+                if (seq != historyTrackSeq || _uiState.value.historyDetail?.summary?.roomId != roomId) return@launch
                 _uiState.update { it.copy(historySelectedUserId = userId, historyTrack = pts) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (seq != historyTrackSeq) return@launch
                 showToast("Трек", formatError(e), isError = true)
             }
         }
@@ -1069,6 +1397,10 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun enterRoom(room: RoomData) {
+        telemetryWarnings.clear()
+        val seq = ++roomSessionSeq
+        chatCursorId = null
+        autoStartedRoomId = null
         val daemon = WorkoutDaemonBridge.state.value
         val keepRunningDaemon = daemon.running && daemon.roomId == room.id && room.status == RoomStatus.TRAINING
         if (!keepRunningDaemon) {
@@ -1082,26 +1414,38 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 currentRoom = room,
                 previewRoom = null,
+                previewQueryCode = null,
+                leavingRoom = false,
                 chatMessages = emptyList(),
+                failedChatMessages = emptyList(),
                 telemetrySnapshot = null,
                 wsConnected = false,
                 daemonRunning = keepRunningDaemon,
                 trackingActive = keepRunningDaemon && !daemon.paused,
+                autoStartFailed = false,
+                manualTrackingStopped = false,
+                personalFinishFailed = false,
+                offlineGpsPoints = if (keepRunningDaemon) daemon.offlinePoints else 0,
                 localStepsCount = if (keepRunningDaemon) daemon.localSteps else 0,
                 gpsStatusText = if (keepRunningDaemon) daemon.gpsStatusText else "Отключён"
             )
         }
 
-        connectWebSocket(room.id)
-        startRoomPolling(room.id)
+        connectWebSocket(room.id, seq)
+        startRoomPolling(room.id, seq)
 
         viewModelScope.launch {
-            syncRoomState(room.id, silent = true)
-            fetchInitialTelemetrySnapshot(room.id)
+            syncRoomState(room.id, seq, silent = true)
+            fetchInitialTelemetrySnapshot(room.id, seq)
         }
     }
 
     private fun exitRoomLocal(stopDaemon: Boolean) {
+        roomSessionSeq++
+        chatCursorId = null
+        autoStartedRoomId = null
+        finishPersonalJob?.cancel()
+        finishPersonalJob = null
         if (stopDaemon) {
             stopTrackingInternal()
         }
@@ -1111,9 +1455,16 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 currentRoom = null,
+                leavingRoom = false,
                 chatMessages = emptyList(),
+                failedChatMessages = emptyList(),
                 telemetrySnapshot = null,
                 wsConnected = false,
+                autoStartFailed = false,
+                manualTrackingStopped = false,
+                finishPendingUpload = false,
+                personalFinishFailed = false,
+                offlineGpsPoints = if (stopDaemon) 0 else it.offlineGpsPoints,
                 daemonRunning = if (stopDaemon) false else it.daemonRunning,
                 trackingActive = if (stopDaemon) false else it.trackingActive,
                 localStepsCount = if (stopDaemon) 0 else it.localStepsCount,
@@ -1143,40 +1494,50 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private fun startRoomPolling(roomId: Long) {
+    private fun startRoomPolling(roomId: Long, seq: Long) {
         roomPollJob?.cancel()
         roomPollJob = viewModelScope.launch {
             while (isActive) {
                 delay(ROOM_POLL_INTERVAL_MS)
                 val state = _uiState.value
-                if (state.session == null || state.currentRoom?.id != roomId) break
+                if (state.session == null || !isRoomSessionActive(roomId, seq)) break
                 // Note: polling NEVER changes activeSection (user stays on Friends/Profile freely)
-                syncRoomState(roomId, silent = true)
-                if (!wsClient.isConnected() && _uiState.value.currentRoom?.id == roomId) {
-                    connectWebSocket(roomId)
+                syncRoomState(roomId, seq, silent = true)
+                if (!wsClient.isConnected() && isRoomSessionActive(roomId, seq)) {
+                    fetchInitialTelemetrySnapshot(roomId, seq)
+                    connectWebSocket(roomId, seq)
                 }
             }
         }
     }
 
-    private suspend fun syncRoomState(roomId: Long, silent: Boolean) {
+    private suspend fun syncRoomState(roomId: Long, seq: Long, silent: Boolean) {
         val myUserId = _uiState.value.session?.userId ?: return
-        val lastMsgId = _uiState.value.chatMessages.maxOfOrNull { it.id }
+        if (!isRoomSessionActive(roomId, seq)) return
+        val cursor = chatCursorId
 
         try {
             val (updatedRoom, newMessages) = withContext(Dispatchers.IO) {
                 val room = api.getRoomById(roomId)
-                val msgs = runCatching { api.getChatMessages(roomId, lastMsgId) }.getOrDefault(emptyList())
+                val msgs = runCatching { api.getChatMessages(roomId, cursor) }.getOrDefault(emptyList())
                 room to msgs
             }
 
-            if (_uiState.value.currentRoom?.id != roomId) return
+            if (!isRoomSessionActive(roomId, seq)) return
 
             if (!updatedRoom.hasParticipant(myUserId)) {
                 exitRoomLocal(stopDaemon = true)
                 showToast("Комната", "Вы больше не являетесь участником комнаты «${updatedRoom.title}»", isError = true)
                 onLoadPublicRooms(_uiState.value.publicRoomsPage, _uiState.value.publicSearchQuery)
                 return
+            }
+
+            val maxFetchedId = newMessages.maxOfOrNull { it.id }
+            if (maxFetchedId != null) {
+                val prev = chatCursorId
+                if (prev == null || maxFetchedId > prev) {
+                    chatCursorId = maxFetchedId
+                }
             }
 
             val daemon = WorkoutDaemonBridge.state.value
@@ -1190,12 +1551,21 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
             }
 
             _uiState.update { state ->
+                val mergedMessages = mergeMessages(state.chatMessages, newMessages)
+                val deliveredClientIds = newMessages.mapNotNull { it.clientMessageId }.toSet()
+                val reconciledFailed = if (deliveredClientIds.isEmpty()) {
+                    state.failedChatMessages
+                } else {
+                    state.failedChatMessages.filterNot { it.localId in deliveredClientIds }
+                }
                 state.copy(
                     currentRoom = updatedRoom,
-                    chatMessages = mergeMessages(state.chatMessages, newMessages)
+                    chatMessages = mergedMessages,
+                    failedChatMessages = reconciledFailed
                 )
             }
         } catch (e: ApiException) {
+            if (!isRoomSessionActive(roomId, seq)) return
             if (e.statusCode == 403 || e.statusCode == 404) {
                 exitRoomLocal(stopDaemon = true)
                 showToast("Комната недоступна", e.message, isError = true)
@@ -1203,18 +1573,20 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
                 showToast("Ошибка обновления", e.message, isError = true)
             }
         } catch (e: Exception) {
+            if (!isRoomSessionActive(roomId, seq)) return
             if (!silent) {
                 showToast("Ошибка обновления", formatError(e), isError = true)
             }
         }
     }
 
-    private fun fetchInitialTelemetrySnapshot(roomId: Long) {
+    private fun fetchInitialTelemetrySnapshot(roomId: Long, seq: Long = roomSessionSeq) {
+        if (!isRoomSessionActive(roomId, seq)) return
         viewModelScope.launch {
             val snapshot: RoomTelemetrySnapshot? = withContext(Dispatchers.IO) {
                 runCatching { api.getTelemetrySnapshotProto(roomId).toModel() }.getOrNull()
             }
-            if (snapshot != null && _uiState.value.currentRoom?.id == roomId) {
+            if (snapshot != null && isRoomSessionActive(roomId, seq)) {
                 applyIncomingSnapshot(snapshot)
             }
         }
@@ -1251,7 +1623,8 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     private fun findMyParticipant(snapshot: RoomTelemetrySnapshot?) =
         snapshot?.participants?.firstOrNull { it.userId == _uiState.value.session?.userId }
 
-    private fun connectWebSocket(roomId: Long) {
+    private fun connectWebSocket(roomId: Long, seq: Long = roomSessionSeq) {
+        if (!isRoomSessionActive(roomId, seq)) return
         val currentSession = api.getSession() ?: _uiState.value.session ?: return
         wsClient.connect(
             baseUrl = api.getBaseUrl(),
@@ -1259,36 +1632,40 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
             accessToken = currentSession.accessToken,
             listener = object : TelemetryWsListener {
                 override fun onConnected() {
-                    if (_uiState.value.currentRoom?.id != roomId) return
+                    if (!isRoomSessionActive(roomId, seq)) return
                     _uiState.update { it.copy(wsConnected = true) }
                 }
 
                 override fun onDisconnected(reason: String) {
+                    if (roomSessionSeq != seq) return
                     _uiState.update { it.copy(wsConnected = false) }
                 }
 
                 override fun onSnapshot(snapshot: RoomTelemetrySnapshot) {
-                    if (_uiState.value.currentRoom?.id != roomId) return
+                    if (!isRoomSessionActive(roomId, seq)) return
                     applyIncomingSnapshot(snapshot)
                 }
 
                 override fun onAck(ack: TelemetryAckProto) {
+                    if (!isRoomSessionActive(roomId, seq)) return
+                    if (ack.acceptedCount > 0 && ack.rejectedCount == 0) telemetryWarnings.clear()
                     if (ack.totalDistanceMeters > 0.0) {
                         WorkoutDaemonBridge.updateServerDistance(ack.totalDistanceMeters)
                     }
                     if (ack.personalFinished && WorkoutDaemonBridge.state.value.running) {
                         stopTrackingInternal()
                         showToast("Личный финиш", formatFinishReason(ack.finishReason))
-                    } else if (ack.rejectedCount > 0) {
+                    } else if (ack.rejectedCount > 0 && telemetryWarnings.add("POINT_REJECTED")) {
                         showToast(
-                            "Мягкий анти-чит",
-                            "Отклонено точек: ${ack.rejectedCount}, принято: ${ack.acceptedCount}",
+                            "GPS",
+                            "Часть точек пропущена. Запись продолжается.",
                             isError = false
                         )
                     }
                 }
 
                 override fun onRoomStatus(status: String) {
+                    if (!isRoomSessionActive(roomId, seq)) return
                     val parsed = runCatching { RoomStatus.valueOf(status) }.getOrNull() ?: return
                     _uiState.update { state ->
                         val room = state.currentRoom
@@ -1304,7 +1681,11 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 override fun onError(errorCode: String, message: String) {
-                    if (errorCode != "WS_FAILURE" && _uiState.value.currentRoom?.id == roomId) {
+                    if (errorCode != "WS_FAILURE" && isRoomSessionActive(roomId, seq) &&
+                        telemetryWarnings.add(errorCode)) {
+                        if (errorCode in setOf("INVALID_ROOM_STATE", "ACCESS_DENIED", "ROOM_NOT_FOUND")) {
+                            onRefreshRoom()
+                        }
                         showToast("Телеметрия ($errorCode)", message, isError = true)
                     }
                 }
@@ -1312,8 +1693,8 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    private fun startTrackingInternal(mode: GeoMode) {
-        val room = _uiState.value.currentRoom ?: return
+    private fun startTrackingInternal(mode: GeoMode): Boolean {
+        val room = _uiState.value.currentRoom ?: return false
         val hasPerm = locationTracker.hasLocationPermission()
         val hasActPerm = stepCounterTracker.hasActivityPermission()
         val hasNotifPerm = hasNotificationPermission()
@@ -1333,30 +1714,46 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             showToast("Геолокация", "Выдайте разрешение на доступ к геолокации", isError = true)
-            return
+            return false
         }
 
-        WorkoutTrackingService.startService(
-            context = appContext,
-            roomId = room.id,
-            geoMode = mode,
-            schemaVersion = _uiState.value.telemetrySchemaVersion,
-            broadcastIntervalSec = room.broadcastIntervalSec,
-            baseUrl = api.getBaseUrl(),
-            session = api.getSession() ?: _uiState.value.session,
-            hasLocationPermission = hasPerm
-        )
-
-        _uiState.update {
-            it.copy(
-                daemonRunning = true,
-                trackingActive = true,
-                gpsStatusText = if (mode == GeoMode.MOCK_SIMULATOR) {
-                    "Запуск симулятора..."
-                } else {
-                    "Запуск GPS-демона..."
-                }
+        return try {
+            WorkoutTrackingService.startService(
+                context = appContext,
+                roomId = room.id,
+                geoMode = mode,
+                schemaVersion = _uiState.value.telemetrySchemaVersion,
+                broadcastIntervalSec = room.broadcastIntervalSec,
+                baseUrl = api.getBaseUrl(),
+                session = api.getSession() ?: _uiState.value.session,
+                hasLocationPermission = hasPerm,
+                activityType = room.activityType
             )
+
+            _uiState.update {
+                it.copy(
+                    daemonRunning = true,
+                    trackingActive = true,
+                    autoStartFailed = false,
+                    gpsStatusText = if (mode == GeoMode.MOCK_SIMULATOR) {
+                        "Запуск симулятора..."
+                    } else {
+                        "Запуск GPS-демона..."
+                    }
+                )
+            }
+            true
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    daemonRunning = false,
+                    trackingActive = false,
+                    autoStartFailed = true,
+                    gpsStatusText = "Не удалось запустить запись GPS"
+                )
+            }
+            showToast("Геолокация", formatError(e), isError = true)
+            false
         }
     }
 
@@ -1430,18 +1827,19 @@ class SyncMateViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         super.onCleared()
         // Keep WorkoutTrackingService running if workout daemon is active so background tracking survives UI closure
-        if (WorkoutDaemonBridge.batchSender === daemonBatchSender) {
-            WorkoutDaemonBridge.batchSender = null
-        }
-        if (WorkoutDaemonBridge.onPersonalFinishedFromServer === daemonPersonalFinishedCallback) {
-            WorkoutDaemonBridge.onPersonalFinishedFromServer = null
+        if (WorkoutDaemonBridge.onBatchAck === daemonAck) WorkoutDaemonBridge.onBatchAck = null
+        if (WorkoutDaemonBridge.onOutboxDrainedForFinish === daemonOutboxDrainedForFinish) {
+            WorkoutDaemonBridge.onOutboxDrainedForFinish = null
         }
         if (WorkoutDaemonBridge.onSessionChanged === sessionUpdatedCallback) {
             WorkoutDaemonBridge.onSessionChanged = null
         }
+        finishPersonalJob?.cancel()
         locationTracker.stop()
         stepCounterTracker.stop()
         roomPollJob?.cancel()
+        previewRoomJob?.cancel()
+        historyTrackJob?.cancel()
         wsClient.disconnect()
     }
 

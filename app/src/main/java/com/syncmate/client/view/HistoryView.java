@@ -248,6 +248,12 @@ public class HistoryView extends JPanel {
         title.setForeground(ThemePalette.TEXT_PRIMARY);
         top.add(title);
         boolean marathon = "MARATHON".equalsIgnoreCase(item.roomMode());
+        String actLabel = switch ((item.activityType() != null ? item.activityType() : "RUNNING").toUpperCase()) {
+            case "WALKING" -> "Ходьба";
+            case "CYCLING" -> "Вело";
+            default -> "Бег";
+        };
+        top.add(UiFactory.badge(actLabel, StatusBadge.Variant.SUCCESS));
         top.add(UiFactory.badge(marathon ? "Марафон" : "Обычный",
                 marathon ? StatusBadge.Variant.WARNING : StatusBadge.Variant.NEUTRAL));
         if (item.participantCount() > 1) {
@@ -315,6 +321,7 @@ public class HistoryView extends JPanel {
                         .setLat(c.lat())
                         .setLon(c.lon())
                         .setTimestampMs(c.timestampMs())
+                        .setBreakBefore(c.breakBefore())
                         .setAltitudeM(c.altitudeM() != null ? c.altitudeM() : 0f)
                         .build())
                 .toList();

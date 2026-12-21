@@ -58,6 +58,12 @@ public class TelemetryPoint {
     @Column(name = "received_at", nullable = false)
     private Instant receivedAt = Instant.now();
 
+    @Column(name = "break_before", nullable = false, columnDefinition = "boolean default false")
+    private boolean breakBefore;
+
+    public boolean isBreakBefore() { return breakBefore; }
+    public void setBreakBefore(boolean breakBefore) { this.breakBefore = breakBefore; }
+
     public TelemetryPoint() {}
 
     public TelemetryPoint(

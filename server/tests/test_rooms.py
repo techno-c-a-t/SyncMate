@@ -244,20 +244,19 @@ def main():
         f"Участник john_doe вышел: {left_finished.get('participantUsernames')}",
     )
 
-    # 13. Участник ВХОДИТ в завершенную комнату (FINISHED)
+    # 13. Повторный вход в завершенную комнату (FINISHED) запрещен (409 — S1)
     status, joined_finished = request(
         "POST", f"/rooms/join/{invite_code}", token=runner_token
     )
     assert_test(
         13,
-        "Вход участника в завершенную комнату (FINISHED)",
-        status == 200
-        and "john_doe" in joined_finished.get("participantUsernames", []),
-        f"Вход в FINISHED комнату работает: {joined_finished.get('participantUsernames')}",
+        "Повторный вход в завершенную комнату (FINISHED) отклонен с 409",
+        status == 409,
+        f"HTTP {status}: {joined_finished.get('message')}",
     )
 
-    # 14. GET /rooms/my возвращает 200 с активной комнатой после входа
-    status_my_active, my_room = request("GET", "/rooms/my", token=runner_token)
+    # 14. GET /rooms/my для оставшегося в комнате владельца возвращает 200
+    status_my_active, my_room = request("GET", "/rooms/my", token=admin_token)
     assert_test(
         14,
         "GET /rooms/my возвращает активную комнату (200)",
@@ -265,11 +264,11 @@ def main():
         f"HTTP {status_my_active}, roomId={my_room.get('id')}",
     )
 
-    # 15. Повторный логин и проверка GET /rooms/my -> 200
+    # 15. Повторный логин владельца и проверка GET /rooms/my -> 200
     status_relogin, auth_relogin = request(
         "POST",
         "/auth/login",
-        payload={"username": "john_doe", "password": "password123"},
+        payload={"username": "alex_runner", "password": "password123"},
     )
     relogin_token = auth_relogin.get("accessToken")
     status_my_relogin, my_room_relogin = request(
@@ -293,9 +292,6 @@ def main():
         status_leave_my == 200 and status_my_after_leave == 204,
         f"leave HTTP {status_leave_my}, /rooms/my HTTP {status_my_after_leave}",
     )
-
-    # Cleanup: админ тоже выходит из комнаты, чтобы не блокировать следующие тесты
-    request("POST", f"/rooms/{room_id}/leave", token=admin_token)
 
     print(f"\n{BLUE}=============================================={NC}")
     print(f"{GREEN}   ВСЕ 16 ТЕСТОВ МЕХАНИЗМОВ КОМНАТ ПРОЙДЕНЫ!  {NC}")

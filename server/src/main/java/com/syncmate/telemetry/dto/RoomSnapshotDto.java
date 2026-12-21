@@ -8,6 +8,7 @@ public record RoomSnapshotDto(
         int broadcastIntervalSec,
         String roomStatus,
         String roomMode,
+        String activityType,
         String goalType,
         double goalValue,
         long startedAtMs,

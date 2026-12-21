@@ -329,6 +329,29 @@ class ClientCoreTest {
     }
 
     @Test
+    void gpsBreakStartsANewPathWithoutConnectingTheGap() {
+        TrajectoryCanvas canvas = new TrajectoryCanvas();
+        canvas.setSize(300, 155);
+        canvas.setTrack(List.of(
+                TrackCoordProto.newBuilder().setLat(55).build(),
+                TrackCoordProto.newBuilder().setLat(55.0001).build(),
+                TrackCoordProto.newBuilder().setLat(55.01).setBreakBefore(true).build(),
+                TrackCoordProto.newBuilder().setLat(55.0101).build()
+        ), null, null, "#38BDF8");
+        Graphics2D g = new BufferedImage(300, 155, BufferedImage.TYPE_INT_ARGB).createGraphics();
+        canvas.paint(g);
+        g.dispose();
+        int moves = 0, curves = 0;
+        for (PathIterator it = canvas.getCachedPath().getPathIterator(null); !it.isDone(); it.next()) {
+            int type = it.currentSegment(new double[6]);
+            if (type == PathIterator.SEG_MOVETO) moves++;
+            if (type == PathIterator.SEG_CUBICTO) curves++;
+        }
+        assertEquals(2, moves);
+        assertEquals(2, curves);
+    }
+
+    @Test
     void telemetryCanvasBuildsCachedCatmullRomBezierAndCardPaintsV2Metrics() {
         List<TrackCoordProto> track = List.of(
                 TrackCoordProto.newBuilder().setLat(55.7512).setLon(37.6184).setTimestampMs(1000L).build(),

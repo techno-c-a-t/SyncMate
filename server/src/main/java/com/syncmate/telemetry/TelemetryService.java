@@ -1,5 +1,6 @@
 package com.syncmate.telemetry;
 
+import com.syncmate.room.ActivityType;
 import com.syncmate.room.GoalType;
 import com.syncmate.room.Room;
 import com.syncmate.room.RoomMode;
@@ -38,6 +39,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -72,6 +74,9 @@ public class TelemetryService {
     private final long pauseMinSeconds;
     private final long pauseCooldownSeconds;
     private final ConcurrentHashMap<String, ReentrantLock> participantLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedSnapshotTrack> snapshotTrackCache = new ConcurrentHashMap<>();
+
+    private record CachedSnapshotTrack(long lastPointId, int acceptedPoints, Instant lastPointAt, List<TelemetryPoint> simplifiedPoints) {}
 
     public TelemetryService(
             RoomRepository roomRepository,
@@ -136,6 +141,14 @@ public class TelemetryService {
         ParticipantTelemetryState state = stateRepository.findByRoom_IdAndUser_Id(roomId, userId)
                 .orElseGet(() -> new ParticipantTelemetryState(room, user));
 
+        // Each recorder has only one outstanding batch. A lost HTTP response must not
+        // change distance, rejection counts or a pending recovery fix on replay.
+        String uploadId = batch.getUploadId();
+        if (uploadId.length() > 64) throw new IllegalArgumentException("Слишком длинный ID пакета");
+        if (!uploadId.isBlank() && uploadId.equals(state.getLastUploadId())) {
+            int accepted = state.getLastUploadAccepted();
+            return acknowledgement(state, accepted, batch.getPointsCount() - accepted);
+        }
         if (state.isPersonalFinished()) {
             throw new InvalidRoomStateException("Вы уже завершили тренировку (" + state.getFinishReason() + ")");
         }
@@ -171,6 +184,7 @@ public class TelemetryService {
         }
 
         double weightKg = user.getWeightKg();
+        ActivityType activity = room.getActivityType();
         double weatherMult = WeatherElevationService.weatherCalorieMultiplier(
                 state.getWeatherTempC(), state.getWeatherWindMps());
 
@@ -219,7 +233,7 @@ public class TelemetryService {
             Double reportedSpeed = null;
             if (p.hasSpeedMps()) {
                 float sp = p.getSpeedMps();
-                if (!Float.isFinite(sp) || sp < 0f || sp > MAX_SPEED_MPS) {
+                if (!Float.isFinite(sp) || sp < 0f || sp > activity.getMaxSpeedMps()) {
                     rejected++;
                     continue;
                 }
@@ -246,31 +260,57 @@ public class TelemetryService {
                 steps = st;
             }
 
-            // 3. Soft anti-flash check via Haversine distance & speed
+            // Keep the last accepted fix until a second fix confirms the new segment.
+            // A lone spike followed by a return to the original route never moves the anchor.
             double segmentDist = 0.0;
             double computedSpeed = 0.0;
-            double dtSec = 0.0;
+            boolean afterPause = state.getLastPointAt() != null && state.getLastLat() == null;
             if (state.getLastLat() != null && state.getLastLon() != null && state.getLastPointAt() != null) {
                 segmentDist = haversineMeters(state.getLastLat(), state.getLastLon(), lat, lon);
-                dtSec = (tsMs - state.getLastPointAt().toEpochMilli()) / 1000.0;
-                computedSpeed = dtSec > 0.0 ? segmentDist / dtSec : 0.0;
-
-                if ((segmentDist > MAX_SINGLE_JUMP_METERS && dtSec < SHORT_JUMP_WINDOW_SEC)
-                        || computedSpeed > MAX_SPEED_MPS) {
-                    log.debug("Soft anti-flash rejected point: roomId={}, userId={}, dist={}m, dt={}s, speed={}m/s",
-                            roomId, userId, Math.round(segmentDist), dtSec, String.format("%.2f", computedSpeed));
+                double dtSec = (tsMs - state.getLastPointAt().toEpochMilli()) / 1000.0;
+                PendingFix candidate = state.getPendingFix();
+                if (candidate != null && tsMs <= candidate.timeMs()) {
                     rejected++;
                     continue;
                 }
+
+                boolean jump = !plausibleSegment(segmentDist, dtSec, activity);
+                if (candidate != null) {
+                    double nextDist = haversineMeters(candidate.lat(), candidate.lon(), lat, lon);
+                    double nextSec = (tsMs - candidate.timeMs()) / 1000.0;
+                    // Do not credit the original jump just because enough time has now elapsed.
+                    if (nextSec > SHORT_JUMP_WINDOW_SEC) {
+                        // A stale candidate cannot confirm recovery. Start a fresh pair instead.
+                        jump = jump || nextDist < segmentDist;
+                    } else if (plausibleSegment(nextDist, nextSec, activity) && (jump || nextDist < segmentDist)) {
+                        TelemetryPoint anchor = new TelemetryPoint(room, user, schemaVersion,
+                                candidate.lat(), candidate.lon(), null, 0.0, null,
+                                Instant.ofEpochMilli(candidate.timeMs()));
+                        anchor.setBreakBefore(true);
+                        anchor.setAltitudeM(weatherElevationService.getElevationMeters(candidate.lat(), candidate.lon())
+                                .orElse(candidate.altitude()));
+                        toSave.add(anchor);
+                        state.setLastAltitudeM(anchor.getAltitudeM());
+                        state.setHighSpeedNoStepsStreak(0);
+                        segmentDist = nextDist;
+                        dtSec = nextSec;
+                        jump = false;
+                    }
+                }
+                if (jump) {
+                    // Count the rejected transition once. The provisional fix cannot earn
+                    // distance, elevation or goals on its own.
+                    state.setPendingFix(new PendingFix(lat, lon, tsMs, deviceAltitude(p)));
+                    rejected++;
+                    continue;
+                }
+                computedSpeed = segmentDist / dtSec;
             }
+            state.setPendingFix(null);
 
-            // 4. Elevation (Open-Meteo DEM preferred, fallback to device altitude_m)
+            // 4. Elevation. Never compare heights on opposite sides of a break.
             Double resolvedAlt = weatherElevationService.getElevationMeters(lat, lon)
-                    .orElseGet(() -> (p.hasAltitudeM() && Float.isFinite(p.getAltitudeM())
-                            && p.getAltitudeM() > -500f && p.getAltitudeM() < 9000f)
-                            ? (double) p.getAltitudeM()
-                            : null);
-
+                    .orElseGet(() -> deviceAltitude(p));
             double segGain = 0.0;
             double segLoss = 0.0;
             if (resolvedAlt != null) {
@@ -290,15 +330,15 @@ public class TelemetryService {
                 }
             }
 
-            // 5. Step counter & anti-scooter heuristic
+            // 5. Step counter & anti-scooter heuristic (disabled for non-step activities like CYCLING)
             int deltaSteps = 0;
-            if (steps != null) {
+            if (activity.usesSteps() && steps != null) {
                 int prevSteps = state.getTotalSteps();
                 if (steps >= prevSteps) {
                     deltaSteps = steps - prevSteps;
                     state.setTotalSteps(steps);
                 }
-                if (computedSpeed > 4.0 && segmentDist > 10.0 && deltaSteps == 0) {
+                if (computedSpeed > activity.getNoStepsSpeedThresholdMps() && segmentDist > 10.0 && deltaSteps == 0) {
                     state.setHighSpeedNoStepsStreak(state.getHighSpeedNoStepsStreak() + 1);
                     if (state.getHighSpeedNoStepsStreak() >= 3) {
                         state.setSuspiciousActivity(true);
@@ -308,14 +348,14 @@ public class TelemetryService {
                 }
             }
 
-            // 6. Calories: separate step energy, displacement/incline energy, and weather surcharge
-            double stepCalories = deltaSteps > 0
-                    ? STEP_KCAL_PER_KG * weightKg * deltaSteps
+            // 6. Calories: activity-specific step energy, displacement/incline energy, and weather surcharge
+            double stepCalories = (activity.usesSteps() && deltaSteps > 0)
+                    ? activity.getStepKcalPerKg() * weightKg * deltaSteps
                     : 0.0;
 
             double moveCalories = 0.0;
             if (segmentDist > 0.0) {
-                double eFlat = 1.036 * weightKg * (segmentDist / 1000.0);
+                double eFlat = activity.getFlatKcalPerKgPerKm() * weightKg * (segmentDist / 1000.0);
                 double eElev = 0.012 * weightKg * segGain - 0.003 * weightKg * segLoss;
                 moveCalories = Math.max(0.7 * eFlat, eFlat + eElev);
             }
@@ -333,6 +373,7 @@ public class TelemetryService {
             TelemetryPoint entity = new TelemetryPoint(
                     room, user, pointVersion, lat, lon, reportedSpeed, computedSpeed, heartRate, recordedAt
             );
+            entity.setBreakBefore(afterPause);
             entity.setAltitudeM(resolvedAlt);
             entity.setSteps(steps);
             toSave.add(entity);
@@ -374,6 +415,7 @@ public class TelemetryService {
             pointRepository.saveAll(toSave);
         }
 
+        if (!uploadId.isBlank()) state.rememberUpload(uploadId, accepted);
         state.setAcceptedPointsCount(state.getAcceptedPointsCount() + accepted);
         state.setRejectedPointsCount(state.getRejectedPointsCount() + rejected);
         stateRepository.save(state);
@@ -382,6 +424,10 @@ public class TelemetryService {
             eventPublisher.publishEvent(new TelemetryUpdatedEvent(roomId));
         }
 
+        return acknowledgement(state, accepted, rejected);
+    }
+
+    private static TelemetryAckProto acknowledgement(ParticipantTelemetryState state, int accepted, int rejected) {
         TelemetryAckProto.Builder ack = TelemetryAckProto.newBuilder()
                 .setAcceptedCount(accepted)
                 .setRejectedCount(rejected)
@@ -430,6 +476,12 @@ public class TelemetryService {
             }
         }
 
+        if (state.getFirstPointAt() != null) {
+            long rawElapsed = Math.max(0L, now.getEpochSecond() - state.getFirstPointAt().getEpochSecond());
+            long activeSec = Math.max(0L, rawElapsed - state.getTotalPausedSec());
+            state.setActiveDurationSec(Math.max(state.getActiveDurationSec(), activeSec));
+        }
+        state.setPendingFix(null);
         state.setPaused(true);
         state.setPausedAt(now);
         stateRepository.save(state);
@@ -470,6 +522,7 @@ public class TelemetryService {
         // Break segment continuity so movement during pause is NOT counted as distance/calories
         state.setLastLat(null);
         state.setLastLon(null);
+        state.setLastAltitudeM(null);
         stateRepository.save(state);
         eventPublisher.publishEvent(new TelemetryUpdatedEvent(roomId));
         log.info("Participant resumed: roomId={}, userId={}, pausedSec={}", roomId, userId, pausedSec);
@@ -501,6 +554,7 @@ public class TelemetryService {
             state.setPausedAt(null);
         }
         state.setPersonalFinished(true);
+        state.setPendingFix(null);
         state.setPersonalFinishedAt(now);
         state.setFinishReason("MANUAL_FINISH");
         Instant startRef = state.getFirstPointAt() != null ? state.getFirstPointAt() : room.getStartedAt();
@@ -551,6 +605,7 @@ public class TelemetryService {
         TelemetryBatchProto.Builder protoBuilder = TelemetryBatchProto.newBuilder()
                 .setSchemaVersion(request.schemaVersion() != null ? request.schemaVersion() : 1);
 
+        if (request.uploadId() != null) protoBuilder.setUploadId(request.uploadId());
         for (TelemetryPointJsonDto p : request.points()) {
             if (p == null) {
                 protoBuilder.addPoints(TelemetryPointProto.newBuilder().setLat(Double.NaN).setLon(Double.NaN).setTimestampMs(0L));
@@ -616,12 +671,14 @@ public class TelemetryService {
                         .thenComparing(User::getId))
                 .toList();
 
+        long snapshotNowMs = System.currentTimeMillis();
         RoomSnapshotProto.Builder snapshot = RoomSnapshotProto.newBuilder()
                 .setRoomId(room.getId())
-                .setServerTimeMs(System.currentTimeMillis())
+                .setServerTimeMs(snapshotNowMs)
                 .setBroadcastIntervalSec(room.getBroadcastIntervalSec())
                 .setRoomStatus(room.getStatus().name())
                 .setRoomMode(room.getRoomMode().name())
+                .setActivityType(room.getActivityType().name())
                 .setGoalType(room.getGoalType().name())
                 .setGoalValue(room.getGoalValue() != null ? room.getGoalValue() : 0.0)
                 .setStartedAtMs(room.getStartedAt() != null ? room.getStartedAt().toEpochMilli() : 0L)
@@ -629,8 +686,7 @@ public class TelemetryService {
 
         for (User u : participants) {
             ParticipantTelemetryState st = stateByUserId.get(u.getId());
-            List<TelemetryPoint> rawTrack = pointRepository.findByRoom_IdAndUser_IdOrderByRecordedAtAscIdAsc(roomId, u.getId());
-            List<TelemetryPoint> sampled = simplifyForSnapshot(rawTrack, MAX_TRACK_POINTS_IN_SNAPSHOT);
+            List<TelemetryPoint> sampled = resolveSimplifiedTrack(roomId, u.getId(), st);
 
             ParticipantSnapshotProto.Builder pb = ParticipantSnapshotProto.newBuilder()
                     .setUserId(u.getId())
@@ -644,6 +700,15 @@ public class TelemetryService {
                 if (hasPos) {
                     pb.setLastLat(st.getLastLat());
                     pb.setLastLon(st.getLastLon());
+                }
+                long liveActiveDurationSec = st.getActiveDurationSec();
+                if (room.getStatus() == RoomStatus.TRAINING
+                        && !st.isPaused()
+                        && !st.isPersonalFinished()
+                        && st.getFirstPointAt() != null) {
+                    long rawElapsed = Math.max(0L, (snapshotNowMs - st.getFirstPointAt().toEpochMilli()) / 1000L);
+                    long computedActive = Math.max(0L, rawElapsed - st.getTotalPausedSec());
+                    liveActiveDurationSec = Math.max(liveActiveDurationSec, computedActive);
                 }
                 pb.setTotalDistanceMeters(st.getTotalDistanceMeters())
                         .setCurrentSpeedMps((float) st.getLastSpeedMps())
@@ -659,7 +724,7 @@ public class TelemetryService {
                         .setIsPaused(st.isPaused())
                         .setPersonalFinished(st.isPersonalFinished())
                         .setPersonalFinishedAtMs(st.getPersonalFinishedAt() != null ? st.getPersonalFinishedAt().toEpochMilli() : 0L)
-                        .setActiveDurationSec(st.getActiveDurationSec())
+                        .setActiveDurationSec(liveActiveDurationSec)
                         .setFinishReason(st.getFinishReason())
                         .setWeatherSummary(st.getWeatherSummary())
                         .setSuspiciousActivity(st.isSuspiciousActivity());
@@ -681,6 +746,7 @@ public class TelemetryService {
 
             for (TelemetryPoint pt : sampled) {
                 TrackCoordProto.Builder tb = TrackCoordProto.newBuilder()
+                        .setBreakBefore(pt.isBreakBefore())
                         .setLat(pt.getLat())
                         .setLon(pt.getLon())
                         .setTimestampMs(pt.getRecordedAt().toEpochMilli());
@@ -693,6 +759,48 @@ public class TelemetryService {
         }
 
         return snapshot.build();
+    }
+
+    private List<TelemetryPoint> resolveSimplifiedTrack(Long roomId, Long userId, ParticipantTelemetryState st) {
+        if (st == null || st.getAcceptedPointsCount() <= 0) {
+            return List.of();
+        }
+        String key = roomId + ":" + userId;
+        int accepted = st.getAcceptedPointsCount();
+        Instant lastAt = st.getLastPointAt();
+        CachedSnapshotTrack cached = snapshotTrackCache.get(key);
+        if (cached != null && cached.acceptedPoints() == accepted && Objects.equals(cached.lastPointAt(), lastAt)) {
+            return cached.simplifiedPoints();
+        }
+
+        List<TelemetryPoint> sampled;
+        long maxId;
+        if (cached != null && accepted > cached.acceptedPoints() && cached.lastPointId() > 0L) {
+            List<TelemetryPoint> delta = pointRepository.findByRoom_IdAndUser_IdAndIdGreaterThanOrderByRecordedAtAscIdAsc(
+                    roomId, userId, cached.lastPointId());
+            if (delta.isEmpty()) {
+                return cached.simplifiedPoints();
+            }
+            List<TelemetryPoint> combined = new ArrayList<>(cached.simplifiedPoints().size() + delta.size());
+            combined.addAll(cached.simplifiedPoints());
+            combined.addAll(delta);
+            sampled = simplifyForSnapshot(combined, MAX_TRACK_POINTS_IN_SNAPSHOT);
+            maxId = delta.get(delta.size() - 1).getId();
+        } else {
+            List<TelemetryPoint> rawTrack = pointRepository.findByRoom_IdAndUser_IdOrderByRecordedAtAscIdAsc(roomId, userId);
+            if (rawTrack.isEmpty()) {
+                return List.of();
+            }
+            sampled = simplifyForSnapshot(rawTrack, MAX_TRACK_POINTS_IN_SNAPSHOT);
+            maxId = rawTrack.get(rawTrack.size() - 1).getId();
+        }
+
+        if (snapshotTrackCache.size() > 4096) {
+            snapshotTrackCache.clear();
+        }
+        List<TelemetryPoint> immutable = List.copyOf(sampled);
+        snapshotTrackCache.put(key, new CachedSnapshotTrack(maxId, accepted, lastAt, immutable));
+        return immutable;
     }
 
     @Transactional(readOnly = true)
@@ -727,7 +835,7 @@ public class TelemetryService {
                         p.getLastPointAtMs(),
                         p.getTrackList().stream()
                                 .map(t -> new TrackCoordDto(t.getLat(), t.getLon(), t.getTimestampMs(),
-                                        t.hasAltitudeM() ? t.getAltitudeM() : null))
+                                        t.hasAltitudeM() ? t.getAltitudeM() : null, t.getBreakBefore()))
                                 .toList(),
                         p.getElevationGainMeters(),
                         p.getElevationLossMeters(),
@@ -752,6 +860,7 @@ public class TelemetryService {
                 proto.getBroadcastIntervalSec(),
                 proto.getRoomStatus(),
                 proto.getRoomMode(),
+                proto.getActivityType().isBlank() ? ActivityType.RUNNING.name() : proto.getActivityType(),
                 proto.getGoalType(),
                 proto.getGoalValue(),
                 proto.getStartedAtMs(),
@@ -773,7 +882,7 @@ public class TelemetryService {
         return pointRepository.findByRoom_IdAndUser_IdOrderByRecordedAtAscIdAsc(roomId, effectiveTarget)
                 .stream()
                 .map(p -> new TrackCoordDto(p.getLat(), p.getLon(), p.getRecordedAt().toEpochMilli(),
-                        p.getAltitudeM() != null ? p.getAltitudeM().floatValue() : null))
+                        p.getAltitudeM() != null ? p.getAltitudeM().floatValue() : null, p.isBreakBefore()))
                 .toList();
     }
 
@@ -782,6 +891,16 @@ public class TelemetryService {
         return roomRepository.findById(roomId)
                 .map(Room::getBroadcastIntervalSec)
                 .orElse(2);
+    }
+
+    private static boolean plausibleSegment(double meters, double seconds, ActivityType activity) {
+        return seconds > 0 && meters <= activity.getMaxSpeedMps() * seconds
+                && (meters <= activity.getMaxSingleJumpMeters() || seconds >= SHORT_JUMP_WINDOW_SEC);
+    }
+
+    private static Double deviceAltitude(TelemetryPointProto point) {
+        return point.hasAltitudeM() && point.getAltitudeM() > -500f && point.getAltitudeM() < 9000f
+                ? (double) point.getAltitudeM() : null;
     }
 
     private static long resolveTimestampMs(TelemetryPointJsonDto p) {
@@ -805,8 +924,25 @@ public class TelemetryService {
      *   across laps (which creates chord-aliasing spirographs) by keeping the most recent crisp window.
      */
     static List<TelemetryPoint> simplifyForSnapshot(List<TelemetryPoint> rawTrack, int maxPoints) {
-        if (rawTrack == null || rawTrack.size() <= 4 || maxPoints < 2) {
-            return rawTrack == null ? List.of() : rawTrack;
+        if (rawTrack == null || rawTrack.isEmpty() || maxPoints <= 0) return List.of();
+        // Simplify each continuous path separately. Keep the newest sections first
+        // when there is not enough room in the live snapshot for the full history.
+        Deque<TelemetryPoint> result = new ArrayDeque<>();
+        int end = rawTrack.size();
+        for (int i = end - 1; i >= 0 && result.size() < maxPoints; i--) {
+            if (i != 0 && !rawTrack.get(i).isBreakBefore()) continue;
+            List<TelemetryPoint> section = simplifySection(rawTrack.subList(i, end), maxPoints);
+            for (int j = section.size() - 1; j >= 0 && result.size() < maxPoints; j--) {
+                result.addFirst(section.get(j));
+            }
+            end = i;
+        }
+        return new ArrayList<>(result);
+    }
+
+    private static List<TelemetryPoint> simplifySection(List<TelemetryPoint> rawTrack, int maxPoints) {
+        if (rawTrack.size() <= 4 || maxPoints < 2) {
+            return rawTrack;
         }
 
         double originLat = rawTrack.get(0).getLat();

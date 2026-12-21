@@ -41,6 +41,7 @@ public final class ApiContracts {
             Boolean isPublic,
             Integer broadcastIntervalSec,
             String roomMode,
+            String activityType,
             String goalType,
             Double goalValue,
             Double goalLat,
@@ -51,9 +52,24 @@ public final class ApiContracts {
                 Long ownerId,
                 String goal,
                 Boolean isPublic,
+                Integer broadcastIntervalSec,
+                String roomMode,
+                String goalType,
+                Double goalValue,
+                Double goalLat,
+                Double goalLon
+        ) {
+            this(title, ownerId, goal, isPublic, broadcastIntervalSec, roomMode, "RUNNING", goalType, goalValue, goalLat, goalLon);
+        }
+
+        public CreateRoomRequest(
+                String title,
+                Long ownerId,
+                String goal,
+                Boolean isPublic,
                 Integer broadcastIntervalSec
         ) {
-            this(title, ownerId, goal, isPublic, broadcastIntervalSec, "NORMAL", "NONE", null, null, null);
+            this(title, ownerId, goal, isPublic, broadcastIntervalSec, "NORMAL", "RUNNING", "NONE", null, null, null);
         }
     }
 
@@ -97,6 +113,7 @@ public final class ApiContracts {
             List<RoomMemberDto> bannedUsers,
             List<RoomMemberDto> recentlyLeftUsers,
             String roomMode,
+            String activityType,
             String goalType,
             Double goalValue,
             Double goalLat,
@@ -118,11 +135,39 @@ public final class ApiContracts {
                 List<String> participantUsernames,
                 List<RoomMemberDto> participants,
                 List<RoomMemberDto> bannedUsers,
+                List<RoomMemberDto> recentlyLeftUsers,
+                String roomMode,
+                String goalType,
+                Double goalValue,
+                Double goalLat,
+                Double goalLon
+        ) {
+            this(id, title, inviteCode, status, goal, isPublic, entryClosed, broadcastIntervalSec,
+                    startedAt, finishedAt, ownerId, ownerUsername, participantUsernames, participants,
+                    bannedUsers, recentlyLeftUsers, roomMode, "RUNNING", goalType, goalValue, goalLat, goalLon);
+        }
+
+        public RoomResponse(
+                Long id,
+                String title,
+                String inviteCode,
+                RoomStatus status,
+                String goal,
+                boolean isPublic,
+                boolean entryClosed,
+                int broadcastIntervalSec,
+                Instant startedAt,
+                Instant finishedAt,
+                Long ownerId,
+                String ownerUsername,
+                List<String> participantUsernames,
+                List<RoomMemberDto> participants,
+                List<RoomMemberDto> bannedUsers,
                 List<RoomMemberDto> recentlyLeftUsers
         ) {
             this(id, title, inviteCode, status, goal, isPublic, entryClosed, broadcastIntervalSec,
                     startedAt, finishedAt, ownerId, ownerUsername, participantUsernames, participants,
-                    bannedUsers, recentlyLeftUsers, "NORMAL", "NONE", null, null, null);
+                    bannedUsers, recentlyLeftUsers, "NORMAL", "RUNNING", "NONE", null, null, null);
         }
     }
 
@@ -237,7 +282,7 @@ public final class ApiContracts {
     public record GoogleAuthUrlResponse(String authUrl, String state) {}
     public record GoogleCodeLoginRequest(String code, String redirectUri, String state) {}
 
-    public record TrackCoordDto(double lat, double lon, long timestampMs, Float altitudeM) {}
+    public record TrackCoordDto(double lat, double lon, long timestampMs, Float altitudeM, boolean breakBefore) {}
 
     public record HistoryTotalsDto(
             long totalWorkouts,
@@ -252,6 +297,7 @@ public final class ApiContracts {
             String inviteCode,
             String roomStatus,
             String roomMode,
+            String activityType,
             String goalType,
             Double goalValue,
             Instant startedAt,

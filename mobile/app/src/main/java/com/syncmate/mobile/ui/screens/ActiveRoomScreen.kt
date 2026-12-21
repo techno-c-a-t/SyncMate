@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,7 +78,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.ChatMessageData
+import com.syncmate.mobile.model.FailedChatMessage
 import com.syncmate.mobile.model.FriendData
 import com.syncmate.mobile.model.GeoMode
 import com.syncmate.mobile.model.GoalType
@@ -94,8 +99,12 @@ import com.syncmate.mobile.ui.components.PreviewNoOpActions
 import com.syncmate.mobile.ui.components.SegmentedPillRow
 import com.syncmate.mobile.ui.components.StatusPill
 import com.syncmate.mobile.ui.components.SyncDivider
+import com.syncmate.mobile.ui.components.computePersonalElapsedSec
+import com.syncmate.mobile.ui.components.formatDistance
 import com.syncmate.mobile.ui.components.formatDurationClock
 import com.syncmate.mobile.ui.components.formatGoalValueForInput
+import com.syncmate.mobile.ui.components.formatPace
+import com.syncmate.mobile.ui.components.formatPaceValue
 import com.syncmate.mobile.ui.components.formatStructuredGoal
 import com.syncmate.mobile.ui.components.roomStatusLabel
 import com.syncmate.mobile.ui.components.syncTextFieldColors
@@ -134,8 +143,66 @@ fun ActiveRoomScreen(
     modifier: Modifier = Modifier
 ) {
     var selectedTab by rememberSaveable(room.id) { mutableIntStateOf(0) }
+    var showFinishAllConfirm by rememberSaveable(room.id) { mutableStateOf(false) }
+    var showTechDetails by rememberSaveable(room.id) { mutableStateOf(false) }
     val currentUserId = uiState.session?.userId
     val isOwner = room.isOwner(currentUserId)
+
+    // W5: Always derive participant roster from room.participants and join snapshot telemetry by userId
+    val participants = remember(uiState.telemetrySnapshot, room.participants) {
+        val snapById = uiState.telemetrySnapshot?.participants.orEmpty().associateBy { it.userId }
+        if (room.participants.isNotEmpty()) {
+            room.participants.map { member ->
+                snapById[member.id]?.copy(
+                    username = member.username,
+                    displayName = member.displayName ?: snapById[member.id]?.displayName,
+                    avatarColor = member.avatarColor
+                ) ?: ParticipantTelemetry(
+                    userId = member.id,
+                    username = member.username,
+                    displayName = member.displayName,
+                    avatarColor = member.avatarColor,
+                    hasPosition = false
+                )
+            }.sortedWith(compareByDescending<ParticipantTelemetry> { it.totalDistanceMeters }.thenBy { it.userId })
+        } else {
+            uiState.telemetrySnapshot?.participants.orEmpty()
+                .sortedWith(compareByDescending<ParticipantTelemetry> { it.totalDistanceMeters }.thenBy { it.userId })
+        }
+    }
+
+    val myTelemetry = remember(participants, currentUserId) {
+        participants.firstOrNull { it.userId == currentUserId }
+    }
+    val isMyPaused = myTelemetry?.isPaused == true
+    val isMyFinished = myTelemetry?.personalFinished == true
+    val isMarathon = room.roomMode == RoomMode.MARATHON ||
+        uiState.telemetrySnapshot?.roomMode == RoomMode.MARATHON
+    val activeRunnersCount = remember(participants) { participants.count { !it.personalFinished } }
+
+    // M1: Auto-start GPS at ActiveRoomScreen level (independent of selected tab — works even from Chat!)
+    LaunchedEffect(
+        uiState.betaMode,
+        room.id,
+        room.status,
+        isMyPaused,
+        isMyFinished,
+        uiState.hasLocationPermission,
+        uiState.manualTrackingStopped,
+        uiState.leavingRoom
+    ) {
+        if (!uiState.betaMode &&
+            !uiState.leavingRoom &&
+            room.status == RoomStatus.TRAINING &&
+            !isMyPaused &&
+            !isMyFinished &&
+            !uiState.trackingActive &&
+            !uiState.manualTrackingStopped &&
+            uiState.hasLocationPermission
+        ) {
+            actions.onAutoStartTracking()
+        }
+    }
 
     val membersCount = room.participants.size.takeIf { it > 0 } ?: room.participantUsernames.size
     val tabs = listOf(
@@ -149,12 +216,30 @@ fun ActiveRoomScreen(
             .fillMaxSize()
             .background(BgApp)
     ) {
-        // Компактная шапка активной комнаты
+        // D1/D2: Compact single-row header with recording status, refresh, and owner/room overflow menu
         ActiveRoomHeader(
             room = room,
             uiState = uiState,
+            isOwner = isOwner,
+            isMyPaused = isMyPaused,
+            isMyFinished = isMyFinished,
+            activeRunnersCount = activeRunnersCount,
             onRefresh = actions::onRefreshRoom,
-            onLeave = actions::onLeaveRoom
+            onLeave = actions::onLeaveRoom,
+            onRequestFinishAll = { showFinishAllConfirm = true },
+            onOpenMembersTab = { selectedTab = 2 },
+            onOpenTechDetails = { showTechDetails = true }
+        )
+
+        // D1: Pinned personal metrics (Time, Distance, Pace) + separated GPS & connection status above tabs
+        PinnedPersonalMetricsBar(
+            room = room,
+            uiState = uiState,
+            myTelemetry = myTelemetry,
+            isMyPaused = isMyPaused,
+            isMyFinished = isMyFinished,
+            onRequestLocationPermission = onRequestLocationPermission,
+            onRetryGps = { actions.onToggleTracking(true) }
         )
 
         // Внутренние вкладки комнаты
@@ -186,6 +271,8 @@ fun ActiveRoomScreen(
         when (selectedTab) {
             0 -> TrajectoriesTab(
                 room = room,
+                participants = participants,
+                myTelemetry = myTelemetry,
                 uiState = uiState,
                 isOwner = isOwner,
                 currentUserId = currentUserId,
@@ -195,8 +282,11 @@ fun ActiveRoomScreen(
             )
             1 -> RoomChatTab(
                 messages = uiState.chatMessages,
+                failedMessages = uiState.failedChatMessages,
                 currentUserId = currentUserId,
                 onSend = actions::onSendChatMessage,
+                onRetry = actions::onRetryChatMessage,
+                onDismissFailed = actions::onDismissFailedChatMessage,
                 modifier = Modifier.weight(1f)
             )
             else -> RoomParticipantsTab(
@@ -208,48 +298,458 @@ fun ActiveRoomScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+
+        // D1/D2: Persistent bottom action bar across ALL tabs (including Chat) above bottom nav
+        PersonalBottomActionBar(
+            room = room,
+            uiState = uiState,
+            isOwner = isOwner,
+            isMarathon = isMarathon,
+            isMyPaused = isMyPaused,
+            isMyFinished = isMyFinished,
+            myTelemetry = myTelemetry,
+            actions = actions
+        )
+    }
+
+    // D2: Explicit confirmation dialog before finishing workout for everyone
+    if (showFinishAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showFinishAllConfirm = false },
+            containerColor = BgSurface,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Завершить для всех?") },
+            text = {
+                Text(
+                    if (activeRunnersCount > 0) {
+                        "Сейчас ещё продолжают тренировку: $activeRunnersCount чел. Запись остановится у всех участников, итоги будут сохранены."
+                    } else {
+                        "Все участники уже финишировали. Завершить комнату и сохранить итоги?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showFinishAllConfirm = false
+                        actions.onFinishWorkout()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Warning,
+                        contentColor = Color(0xFF231502)
+                    )
+                ) {
+                    Text("Завершить для всех", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinishAllConfirm = false }) {
+                    Text("Отмена", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // D1: Technical details moved out of running header into details dialog
+    if (showTechDetails) {
+        val clipboard = LocalClipboardManager.current
+        val snapshot = uiState.telemetrySnapshot
+        val effectiveGoalType = if (room.goalType != GoalType.NONE) room.goalType else snapshot?.goalType ?: GoalType.NONE
+        val effectiveGoalValue = if (room.goalType != GoalType.NONE) room.goalValue else snapshot?.goalValue?.takeIf { it > 0.0 }
+        val goalLabel = formatStructuredGoal(effectiveGoalType, effectiveGoalValue)
+        AlertDialog(
+            onDismissRequest = { showTechDetails = false },
+            containerColor = BgSurface,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary,
+            title = { Text("Подробности тренировки") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Код комнаты: ${room.inviteCode}", color = Info, fontWeight = FontWeight.SemiBold)
+                    if (!room.goal.isNullOrBlank()) Text("Описание цели: ${room.goal}")
+                    if (goalLabel != null) Text(goalLabel, color = Info)
+                    Text("Режим: ${if (isMarathon) "Марафон (без пауз)" else "Обычный (с паузами)"}")
+                    Text("Активность: ${room.activityType.labelRu}")
+                    Text("WebSocket: ${if (uiState.wsConnected) "Онлайн" else "Оффлайн"}")
+                    Text("Фоновая служба GPS: ${if (uiState.daemonRunning) "Активна" else "Остановлена"}")
+                    Text("Интервал рассылки: ${room.broadcastIntervalSec}с • Протокол v${uiState.telemetrySchemaVersion}")
+                    Text("Шагомер: ${uiState.localStepsCount} шагов")
+                    if (uiState.offlineGpsPoints > 0) {
+                        Text("Точек в очереди на отправку: ${uiState.offlineGpsPoints}", color = Warning)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(room.inviteCode))
+                    showTechDetails = false
+                }) {
+                    Text("Копировать код", color = Accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTechDetails = false }) {
+                    Text("Закрыть", color = TextSecondary)
+                }
+            }
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveRoomHeader(
     room: RoomData,
     uiState: SyncMateUiState,
+    isOwner: Boolean,
+    isMyPaused: Boolean,
+    isMyFinished: Boolean,
+    activeRunnersCount: Int,
     onRefresh: () -> Unit,
-    onLeave: () -> Unit
+    onLeave: () -> Unit,
+    onRequestFinishAll: () -> Unit,
+    onOpenMembersTab: () -> Unit,
+    onOpenTechDetails: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1800)
-            copied = false
+    val (stateLabel, stateColor) = when {
+        uiState.leavingRoom -> "Выходим..." to Warning
+        room.status == RoomStatus.FINISHED -> "Завершена" to TextSecondary
+        isMyFinished -> "Финиш" to Accent
+        uiState.finishPendingUpload -> "Ожидает отправки" to Warning
+        isMyPaused -> "На паузе" to Warning
+        room.status == RoomStatus.TRAINING && uiState.trackingActive -> "Запись" to Accent
+        room.status == RoomStatus.TRAINING -> "Тренировка" to Info
+        else -> "Ожидание" to Warning
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = BgSurface
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = room.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+
+            StatusPill(text = stateLabel, color = stateColor)
+
+            IconButton(
+                onClick = onRefresh,
+                enabled = !uiState.leavingRoom,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Обновить комнату",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    enabled = !uiState.leavingRoom,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Меню комнаты",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = BgSurfaceAlt
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Копировать код: ${room.inviteCode}", color = Info) },
+                        onClick = {
+                            menuExpanded = false
+                            clipboard.setText(AnnotatedString(room.inviteCode))
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Подробности связи и GPS", color = TextPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenTechDetails()
+                        }
+                    )
+                    if (isOwner) {
+                        if (room.status == RoomStatus.TRAINING) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Завершить для всех ($activeRunnersCount)",
+                                        color = Warning,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRequestFinishAll()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Передать права и участники", color = TextPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenMembersTab()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (uiState.leavingRoom) "Выходим..." else "Выйти из комнаты",
+                                color = Danger,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        enabled = !uiState.leavingRoom,
+                        onClick = {
+                            menuExpanded = false
+                            onLeave()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinnedPersonalMetricsBar(
+    room: RoomData,
+    uiState: SyncMateUiState,
+    myTelemetry: ParticipantTelemetry?,
+    isMyPaused: Boolean,
+    isMyFinished: Boolean,
+    onRequestLocationPermission: () -> Unit,
+    onRetryGps: () -> Unit
+) {
+    val snapshot = uiState.telemetrySnapshot
+    val snapshotReceivedAtMs = remember(snapshot) { System.currentTimeMillis() }
+    var nowMs by remember(room.id) { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(room.status, isMyPaused, isMyFinished, snapshotReceivedAtMs) {
+        nowMs = System.currentTimeMillis()
+        if (room.status == RoomStatus.TRAINING) {
+            while (true) {
+                delay(1000L)
+                nowMs = System.currentTimeMillis()
+            }
         }
     }
 
-    val (statusText, statusColor) = roomStatusLabel(room.status)
-    val snapshot = uiState.telemetrySnapshot
-    val effectiveMode = if (room.roomMode == RoomMode.MARATHON || snapshot?.roomMode == RoomMode.MARATHON) {
-        RoomMode.MARATHON
-    } else {
-        RoomMode.NORMAL
-    }
-    val effectiveGoalType = if (room.goalType != GoalType.NONE) {
-        room.goalType
-    } else {
-        snapshot?.goalType ?: GoalType.NONE
-    }
-    val effectiveGoalValue = if (room.goalType != GoalType.NONE) {
-        room.goalValue
-    } else {
-        snapshot?.goalValue?.takeIf { it > 0.0 }
-    }
-    val structuredGoalText = remember(effectiveGoalType, effectiveGoalValue) {
-        formatStructuredGoal(effectiveGoalType, effectiveGoalValue)
+    val groupElapsedSeconds = remember(room.status, room.startedAt, room.finishedAt, snapshot?.startedAtMs, snapshot?.finishedAtMs, nowMs) {
+        val startMs = snapshot?.startedAtMs?.takeIf { it > 0L } ?: parseIsoTimestampMs(room.startedAt)
+        when (room.status) {
+            RoomStatus.TRAINING -> {
+                val baseStartMs = startMs ?: nowMs
+                ((nowMs - baseStartMs) / 1000L).coerceAtLeast(0L)
+            }
+            RoomStatus.FINISHED -> {
+                val endMs = snapshot?.finishedAtMs?.takeIf { it > 0L } ?: parseIsoTimestampMs(room.finishedAt)
+                if (startMs != null && endMs != null && endMs >= startMs) (endMs - startMs) / 1000L else 0L
+            }
+            RoomStatus.WAITING -> 0L
+        }
     }
 
+    val isFinishFrozen = uiState.finishPendingUpload || uiState.personalFinishFailed
+    val frozenNowMs = remember(room.id, isFinishFrozen) {
+        if (isFinishFrozen) nowMs else 0L
+    }
+    val personalElapsedSeconds = computePersonalElapsedSec(
+        roomStatus = room.status,
+        myTelemetry = myTelemetry,
+        snapshotReceivedAtMs = snapshotReceivedAtMs,
+        nowMs = if (isFinishFrozen && frozenNowMs > 0L) frozenNowMs else nowMs,
+        freezeClock = isFinishFrozen && frozenNowMs == 0L
+    )
+    val displayTime = formatDurationClock(personalElapsedSeconds)
+    val displayDist = formatDistance(myTelemetry?.totalDistanceMeters ?: 0.0)
+    val speedMps = myTelemetry?.currentSpeedMps ?: 0f
+    val displayPaceOrSpeed = if (room.activityType == ActivityType.CYCLING) {
+        String.format(java.util.Locale.US, "%.1f", speedMps * 3.6f)
+    } else {
+        formatPaceValue(speedMps)
+    }
+    val speedTileLabel = if (room.activityType == ActivityType.CYCLING) "Скорость, км/ч" else "Темп, мин/км"
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = BgSurfaceAlt
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PersonalMetricTile("Моё время", displayTime, Modifier.weight(1f))
+                PersonalMetricTile("Дистанция", displayDist, Modifier.weight(1f))
+                PersonalMetricTile(speedTileLabel, displayPaceOrSpeed, Modifier.weight(1f))
+            }
+
+            // Separate GPS quality from server/queue connection state (D1)
+            val gpsLine = when {
+                uiState.finishPendingUpload -> "Финиш ожидает отправки · запись остановлена"
+                uiState.personalFinishFailed -> "Финиш не подтверждён · запись остановлена"
+                isMyFinished -> "Личный финиш зафиксирован"
+                isMyPaused -> "Пауза · GPS приостановлен"
+                else -> uiState.gpsStatusText
+            }
+            val groupClockPart = if (room.status != RoomStatus.WAITING) {
+                val prefix = if (room.status == RoomStatus.FINISHED) "Итог группы" else "Группа"
+                "$prefix ${formatDurationClock(groupElapsedSeconds)}"
+            } else {
+                null
+            }
+            val connectionLine = when {
+                uiState.offlineGpsPoints > 0 -> "Нет ответа сервера · ${uiState.offlineGpsPoints} в очереди"
+                !uiState.wsConnected -> "Нет живого канала · обновление по HTTP"
+                else -> null
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (groupClockPart != null) "$groupClockPart · $gpsLine" else gpsLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            uiState.finishPendingUpload || uiState.personalFinishFailed || uiState.autoStartFailed -> Warning
+                            isMyFinished -> Accent
+                            isMyPaused -> Warning
+                            uiState.trackingActive -> Accent
+                            else -> TextSecondary
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (connectionLine != null) {
+                        Text(
+                            text = connectionLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Warning,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (!uiState.hasLocationPermission && !uiState.betaMode && room.status != RoomStatus.FINISHED && !isMyFinished && !uiState.finishPendingUpload) {
+                    OutlinedButton(
+                        onClick = onRequestLocationPermission,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Warning.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Warning),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 40.dp)
+                    ) {
+                        Text("Разрешить GPS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                } else if (room.status == RoomStatus.TRAINING &&
+                    !isMyPaused &&
+                    !isMyFinished &&
+                    !uiState.finishPendingUpload &&
+                    !uiState.trackingActive &&
+                    (uiState.autoStartFailed || uiState.manualTrackingStopped || uiState.personalFinishFailed)
+                ) {
+                    Button(
+                        onClick = onRetryGps,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = Color(0xFF04210E)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 40.dp)
+                    ) {
+                        Text(
+                            text = if (uiState.autoStartFailed) "Повторить GPS" else "Старт GPS",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+    SyncDivider()
+}
+
+@Composable
+private fun PersonalMetricTile(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = BgSurface,
+        border = BorderStroke(1.dp, BorderColor)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PersonalBottomActionBar(
+    room: RoomData,
+    uiState: SyncMateUiState,
+    isOwner: Boolean,
+    isMarathon: Boolean,
+    isMyPaused: Boolean,
+    isMyFinished: Boolean,
+    myTelemetry: ParticipantTelemetry?,
+    actions: SyncMateActions
+) {
+    if (room.status == RoomStatus.FINISHED) return
+    if (room.status == RoomStatus.WAITING && !isOwner) return
+
+    SyncDivider()
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = BgSurface
@@ -257,191 +757,145 @@ private fun ActiveRoomHeader(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            if (room.status == RoomStatus.WAITING && isOwner) {
+                Button(
+                    onClick = actions::onStartWorkout,
+                    enabled = !uiState.isLoading && !uiState.leavingRoom,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Accent,
+                        contentColor = Color(0xFF04210E)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Начать тренировку", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                }
+            } else if (room.status == RoomStatus.TRAINING) {
+                if (isMyFinished) {
+                    val finClock = formatDurationClock(myTelemetry?.activeDurationSec ?: 0L)
                     Text(
-                        text = room.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "Личный финиш зафиксирован ($finClock)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Accent,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    if (!room.goal.isNullOrBlank()) {
+                } else if (uiState.finishPendingUpload) {
+                    OutlinedButton(
+                        onClick = actions::onFinishPersonal,
+                        enabled = !uiState.isLoading && !uiState.leavingRoom,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Warning.copy(alpha = 0.75f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Warning),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Цель: ${room.goal}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
+                            text = if (uiState.offlineGpsPoints > 0) {
+                                "Повторить финиш (${uiState.offlineGpsPoints} в очереди)"
+                            } else {
+                                "Повторить финиш"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Обновить комнату",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onLeave,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, Danger.copy(alpha = 0.55f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Выйти",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            // Живой секундомер + статусы, режим, цель, демон, WS и инвайт-код в FlowRow (360dp-safe)
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                StatusPill(text = statusText, color = statusColor)
-
-                WorkoutStopwatchPill(
-                    status = room.status,
-                    startedAtIso = room.startedAt,
-                    finishedAtIso = room.finishedAt,
-                    snapshotStartedAtMs = snapshot?.startedAtMs,
-                    snapshotFinishedAtMs = snapshot?.finishedAtMs
-                )
-
-                if (effectiveMode == RoomMode.MARATHON) {
-                    StatusPill(
-                        text = "Марафон",
-                        color = Purple,
-                        backgroundColor = PurpleSoft
-                    )
-                }
-
-                if (structuredGoalText != null) {
-                    StatusPill(
-                        text = structuredGoalText,
-                        color = Info,
-                        backgroundColor = InfoSoft
-                    )
-                }
-
-                if (uiState.daemonRunning) {
-                    StatusPill(
-                        text = "Демон активен",
-                        color = Accent,
-                        backgroundColor = AccentSoft
-                    )
-                }
-
-                StatusPill(
-                    text = if (uiState.wsConnected) "WS онлайн" else "WS оффлайн",
-                    color = if (uiState.wsConnected) Accent else Warning
-                )
-
-                StatusPill(
-                    text = if (copied) "Скопировано!" else "Код: ${room.inviteCode}",
-                    color = if (copied) Accent else Info,
-                    backgroundColor = if (copied) AccentSoft else InfoSoft,
-                    modifier = Modifier.clickable {
-                        clipboard.setText(AnnotatedString(room.inviteCode))
-                        copied = true
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WorkoutStopwatchPill(
-    status: RoomStatus,
-    startedAtIso: String?,
-    finishedAtIso: String?,
-    snapshotStartedAtMs: Long?,
-    snapshotFinishedAtMs: Long?
-) {
-    if (status == RoomStatus.WAITING) return
-
-    var elapsedSeconds by remember(status, startedAtIso, finishedAtIso, snapshotStartedAtMs, snapshotFinishedAtMs) {
-        mutableLongStateOf(0L)
-    }
-
-    LaunchedEffect(status, startedAtIso, snapshotStartedAtMs, finishedAtIso, snapshotFinishedAtMs) {
-        val startMs = snapshotStartedAtMs?.takeIf { it > 0L } ?: parseIsoTimestampMs(startedAtIso)
-        when (status) {
-            RoomStatus.TRAINING -> {
-                val baseStartMs = startMs ?: System.currentTimeMillis()
-                while (true) {
-                    elapsedSeconds = ((System.currentTimeMillis() - baseStartMs) / 1000L).coerceAtLeast(0L)
-                    delay(1000L)
-                }
-            }
-            RoomStatus.FINISHED -> {
-                val endMs = snapshotFinishedAtMs?.takeIf { it > 0L } ?: parseIsoTimestampMs(finishedAtIso)
-                elapsedSeconds = if (startMs != null && endMs != null && endMs >= startMs) {
-                    (endMs - startMs) / 1000L
                 } else {
-                    0L
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val pauseEnabled = !isMarathon && !isMyFinished && !uiState.finishPendingUpload && !uiState.isLoading && !uiState.leavingRoom
+                        if (isMyPaused) {
+                            Button(
+                                onClick = actions::onResumePersonal,
+                                enabled = pauseEnabled,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Accent,
+                                    contentColor = Color(0xFF04210E)
+                                ),
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Продолжить", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        } else {
+                            Button(
+                                onClick = actions::onPausePersonal,
+                                enabled = pauseEnabled,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (pauseEnabled) Warning else BgSurfaceAlt,
+                                    contentColor = if (pauseEnabled) Color(0xFF231502) else TextSecondary,
+                                    disabledContainerColor = BgSurfaceAlt,
+                                    disabledContentColor = TextSecondary
+                                ),
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Пауза", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = actions::onFinishPersonal,
+                            enabled = !isMyFinished && !uiState.isLoading && !uiState.leavingRoom,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Info.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Info),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Icon(imageVector = Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (uiState.personalFinishFailed) "Повторить финиш" else "Мой финиш",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (isMarathon) {
+                        Text(
+                            text = "В режиме марафона личная пауза недоступна — идёт непрерывный зачёт.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Purple
+                        )
+                    }
                 }
             }
-            RoomStatus.WAITING -> {
-                elapsedSeconds = 0L
-            }
         }
-    }
-
-    val clockText = formatDurationClock(elapsedSeconds)
-    val isFinished = status == RoomStatus.FINISHED
-    val pillColor = if (isFinished) Info else Accent
-    val pillBg = if (isFinished) InfoSoft else AccentSoft
-    val labelText = if (isFinished) "Итог $clockText" else "⏱ $clockText"
-
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = pillBg,
-        border = BorderStroke(1.dp, pillColor.copy(alpha = 0.45f))
-    ) {
-        Text(
-            text = labelText,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-            color = pillColor,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-        )
     }
 }
 
 @Composable
 private fun TrajectoriesTab(
     room: RoomData,
+    participants: List<ParticipantTelemetry>,
+    myTelemetry: ParticipantTelemetry?,
     uiState: SyncMateUiState,
     isOwner: Boolean,
     currentUserId: Long?,
@@ -449,53 +903,7 @@ private fun TrajectoriesTab(
     onRequestLocationPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val participants = remember(uiState.telemetrySnapshot, room.participants) {
-        val fromSnapshot = uiState.telemetrySnapshot?.participants.orEmpty()
-        if (fromSnapshot.isNotEmpty()) {
-            fromSnapshot.sortedByDescending { it.totalDistanceMeters }
-        } else {
-            room.participants.map { member ->
-                ParticipantTelemetry(
-                    userId = member.id,
-                    username = member.username,
-                    displayName = member.displayName,
-                    avatarColor = member.avatarColor,
-                    hasPosition = false
-                )
-            }
-        }
-    }
-
-    val myTelemetry = remember(participants, currentUserId) {
-        participants.firstOrNull { it.userId == currentUserId }
-    }
     val myDistanceMeters = myTelemetry?.totalDistanceMeters
-    val isMyPaused = myTelemetry?.isPaused == true
-    val isMyFinished = myTelemetry?.personalFinished == true
-
-    // В не-бета режиме трекинг реального GPS + шагомера запускается автоматически на время тренировки
-    LaunchedEffect(
-        uiState.betaMode,
-        room.id,
-        room.status,
-        isMyPaused,
-        isMyFinished,
-        uiState.trackingActive,
-        uiState.hasLocationPermission
-    ) {
-        if (!uiState.betaMode &&
-            room.status == RoomStatus.TRAINING &&
-            !isMyPaused &&
-            !isMyFinished &&
-            !uiState.trackingActive &&
-            uiState.hasLocationPermission
-        ) {
-            if (uiState.geoMode != GeoMode.REAL_GPS) {
-                actions.onSelectGeoMode(GeoMode.REAL_GPS)
-            }
-            actions.onToggleTracking(true)
-        }
-    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val twoColumns = maxWidth >= 560.dp
@@ -508,16 +916,18 @@ private fun TrajectoriesTab(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Компактная панель геолокации и управления тренировкой
-            item(key = "geo_controls") {
-                GeoControlPanel(
-                    room = room,
-                    uiState = uiState,
-                    isOwner = isOwner,
-                    myTelemetry = myTelemetry,
-                    actions = actions,
-                    onRequestLocationPermission = onRequestLocationPermission
-                )
+            // Beta tools & owner tick settings (personal metrics & pause are pinned above/below!)
+            if (uiState.betaMode || isOwner || (uiState.geoMode == GeoMode.REAL_GPS && !uiState.hasActivityPermission)) {
+                item(key = "geo_controls") {
+                    GeoControlPanel(
+                        room = room,
+                        uiState = uiState,
+                        isOwner = isOwner,
+                        myTelemetry = myTelemetry,
+                        actions = actions,
+                        onRequestLocationPermission = onRequestLocationPermission
+                    )
+                }
             }
 
             // Заголовок ленты траекторий
@@ -533,9 +943,9 @@ private fun TrajectoriesTab(
                         color = TextSecondary
                     )
                     Text(
-                        text = "Тик ${room.broadcastIntervalSec}с • v${uiState.telemetrySchemaVersion}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
+                        text = "Тик ${room.broadcastIntervalSec}с",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
                     )
                 }
             }
@@ -580,7 +990,8 @@ private fun TrajectoriesTab(
                             myDistanceMeters = myDistanceMeters,
                             isCurrentUser = item.userId == currentUserId,
                             localStepsOverride = if (item.userId == currentUserId) uiState.localStepsCount else null,
-                            showHeartRate = uiState.betaMode
+                            showHeartRate = uiState.betaMode,
+                            activityType = room.activityType
                         )
                     } else {
                         Row(
@@ -594,7 +1005,8 @@ private fun TrajectoriesTab(
                                     isCurrentUser = item.userId == currentUserId,
                                     modifier = Modifier.weight(1f),
                                     localStepsOverride = if (item.userId == currentUserId) uiState.localStepsCount else null,
-                                    showHeartRate = uiState.betaMode
+                                    showHeartRate = uiState.betaMode,
+                                    activityType = room.activityType
                                 )
                             }
                             if (rowItems.size == 1) {
@@ -617,8 +1029,6 @@ private fun GeoControlPanel(
     actions: SyncMateActions,
     onRequestLocationPermission: () -> Unit
 ) {
-    val isMarathon = room.roomMode == RoomMode.MARATHON ||
-        uiState.telemetrySnapshot?.roomMode == RoomMode.MARATHON
     val isMyPaused = myTelemetry?.isPaused == true
     val isMyFinished = myTelemetry?.personalFinished == true
     var askedOptionalPerms by rememberSaveable { mutableStateOf(false) }
@@ -635,28 +1045,36 @@ private fun GeoControlPanel(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Строка статуса GPS + кнопка Старт/Стоп GPS (только в бета) или Пинг (в не-бета)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Геолокация",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = uiState.gpsStatusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (uiState.trackingActive) Accent else TextSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            if (uiState.geoMode == GeoMode.REAL_GPS && !uiState.hasActivityPermission) {
+                StatusPill(
+                    text = "Шагомер: нужен доступ • Разрешить",
+                    color = Warning,
+                    backgroundColor = WarningSoft,
+                    modifier = Modifier.clickable { onRequestLocationPermission() }
+                )
+            }
 
-                if (uiState.betaMode) {
+            if (uiState.betaMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Бета-управление GPS",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = uiState.gpsStatusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (uiState.trackingActive) Accent else TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     Button(
                         onClick = {
                             if (!uiState.trackingActive &&
@@ -686,7 +1104,8 @@ private fun GeoControlPanel(
                             containerColor = if (uiState.trackingActive) Danger else Accent,
                             contentColor = if (uiState.trackingActive) Color.White else Color(0xFF04210E)
                         ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(
                             imageVector = if (uiState.trackingActive) Icons.Default.Close else Icons.Default.PlayArrow,
@@ -701,203 +1120,8 @@ private fun GeoControlPanel(
                             maxLines = 1
                         )
                     }
-                } else {
-                    if (!uiState.hasLocationPermission) {
-                        Button(
-                            onClick = onRequestLocationPermission,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Warning,
-                                contentColor = Color(0xFF231502)
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "Разрешить GPS",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = actions::onPing,
-                        enabled = !uiState.isLoading,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Info.copy(alpha = 0.55f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Info),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Пинг",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
                 }
-            }
 
-            if ((uiState.geoMode == GeoMode.REAL_GPS && !uiState.hasActivityPermission) ||
-                uiState.trackingActive ||
-                uiState.localStepsCount > 0
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (uiState.geoMode == GeoMode.REAL_GPS && !uiState.hasActivityPermission) {
-                        StatusPill(
-                            text = "Шагомер: нужен доступ • Разрешить",
-                            color = Warning,
-                            backgroundColor = WarningSoft,
-                            modifier = Modifier.clickable { onRequestLocationPermission() }
-                        )
-                    } else {
-                        StatusPill(
-                            text = "Шагомер: ${uiState.localStepsCount} ш",
-                            color = Accent,
-                            backgroundColor = AccentSoft
-                        )
-                    }
-                }
-            }
-
-            // Личное управление участника во время тренировки: Пауза/Продолжить и Личный финиш
-            if (room.status == RoomStatus.TRAINING) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val pauseEnabled = !isMarathon && !isMyFinished && !uiState.isLoading
-                        if (isMyPaused) {
-                            Button(
-                                onClick = actions::onResumePersonal,
-                                enabled = pauseEnabled,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Accent,
-                                    contentColor = Color(0xFF04210E)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Продолжить",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = actions::onPausePersonal,
-                                enabled = pauseEnabled,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (pauseEnabled) Warning.copy(alpha = 0.65f) else BorderColor
-                                ),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = Warning,
-                                    disabledContentColor = TextMuted
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Pause,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Пауза",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        val finishEnabled = !isMyFinished && !uiState.isLoading
-                        OutlinedButton(
-                            onClick = actions::onFinishPersonal,
-                            enabled = finishEnabled,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (finishEnabled) Info.copy(alpha = 0.65f) else Accent.copy(alpha = 0.4f)
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Info,
-                                disabledContentColor = if (isMyFinished) Accent else TextMuted
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Flag,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (isMyFinished) "Финишировали" else "Личный финиш",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    if (isMyFinished) {
-                        val finClock = formatDurationClock(myTelemetry.activeDurationSec)
-                        Text(
-                            text = "Личный финиш зафиксирован ($finClock)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else if (isMarathon) {
-                        Text(
-                            text = "В марафоне паузы нет",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Purple,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else if (isMyPaused) {
-                        Text(
-                            text = "Вы на паузе — нажмите «Продолжить», чтобы возобновить зачёт",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Warning,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            if (uiState.betaMode) {
                 // Переключатель Реальный GPS / Мок-GPS
                 SegmentedPillRow(
                     options = listOf(
@@ -936,7 +1160,8 @@ private fun GeoControlPanel(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, Warning.copy(alpha = 0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Warning),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Warning,
@@ -954,57 +1179,13 @@ private fun GeoControlPanel(
                 }
             }
 
-            // Блок управления владельца: Старт/Финиш тренировки и интервал тика
+            // Настройка интервала рассылки владельца (групповой финиш перенесён в меню владельца — D2)
             if (isOwner) {
-                SyncDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    when (room.status) {
-                        RoomStatus.WAITING -> {
-                            Button(
-                                onClick = actions::onStartWorkout,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Accent,
-                                    contentColor = Color(0xFF04210E)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Старт тренировки", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        RoomStatus.TRAINING -> {
-                            Button(
-                                onClick = actions::onFinishWorkout,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Warning,
-                                    contentColor = Color(0xFF231502)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Финиш тренировки", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        RoomStatus.FINISHED -> {
-                            Text(
-                                text = "Тренировка завершена",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TextSecondary
-                            )
-                        }
-                    }
-                }
-
+                if (uiState.betaMode) SyncDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Интервал рассылки тика",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "Интервал рассылки тика (владелец)",
+                        style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary
                     )
                     SegmentedPillRow(
@@ -1022,8 +1203,11 @@ private fun GeoControlPanel(
 @Composable
 private fun RoomChatTab(
     messages: List<ChatMessageData>,
+    failedMessages: List<FailedChatMessage>,
     currentUserId: Long?,
     onSend: (String) -> Unit,
+    onRetry: (String) -> Unit,
+    onDismissFailed: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
@@ -1076,6 +1260,72 @@ private fun RoomChatTab(
             }
         }
 
+        // W3: Preserve failed outgoing messages next to Retry without overwriting the next draft
+        if (failedMessages.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(BgSurface)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                failedMessages.forEach { item ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = DangerSoft,
+                        border = BorderStroke(1.dp, Danger.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Не отправлено: ${item.error}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Danger,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.content,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = { onRetry(item.localId) },
+                                enabled = !item.retrying
+                            ) {
+                                Text(
+                                    text = if (item.retrying) "..." else "Повторить",
+                                    color = Accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDismissFailed(item.localId) },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Удалить неотправленное",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         SyncDivider()
         Row(
             modifier = Modifier
@@ -1102,12 +1352,13 @@ private fun RoomChatTab(
             ) {
                 IconButton(
                     onClick = { sendNow() },
-                    enabled = draft.isNotBlank()
+                    enabled = draft.isNotBlank(),
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Отправить",
-                        tint = if (draft.isNotBlank()) Color(0xFF04210E) else TextMuted
+                        tint = if (draft.isNotBlank()) Color(0xFF04210E) else TextSecondary
                     )
                 }
             }
@@ -1170,8 +1421,8 @@ private fun ChatMessageBubble(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = formatShortTime(message.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary
                         )
                     }
                 }
@@ -1361,8 +1612,8 @@ private fun RoomParticipantsTab(
                                 )
                                 Text(
                                     text = "Новые участники не смогут войти по коду",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextMuted
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
                                 )
                             }
                             Switch(
@@ -1447,8 +1698,8 @@ private fun RoomParticipantsTab(
                             )
                             Text(
                                 text = "@${member.username}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
                             )
                         }
                         if (isMemberOwner) {
@@ -1597,8 +1848,8 @@ private fun ModerationMemberRow(
                 )
                 Text(
                     text = "@${member.username}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
                 )
             }
             if (actionLabel != null) {
@@ -1667,8 +1918,8 @@ private fun InviteFriendDialog(
                                     )
                                     Text(
                                         text = "@${friend.username}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextMuted
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
                                     )
                                 }
                                 TextButton(onClick = { onInvite(friend.userId) }) {

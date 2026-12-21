@@ -26,6 +26,9 @@ function catmullPoint(p0, p1, p2, p3, t, alpha = 0.5) {
 
 function prepareTrajectory(points) {
   if (!Array.isArray(points) || points.length < 2) return null;
+  // An isolated bad first fix must not zoom the entire corrected route out.
+  if (points[1].breakBefore) points = points.slice(1);
+  if (points.length < 2) return null;
   const origin = points[0];
   if (!Number.isFinite(origin.lat) || !Number.isFinite(origin.lon)) return null;
   const cosLat0 = Math.max(1e-6, Math.cos((origin.lat * Math.PI) / 180));
@@ -37,15 +40,15 @@ function prepareTrajectory(points) {
     const mx = (pt.lon - origin.lon) * cosLat0 * 111320;
     const my = (pt.lat - origin.lat) * 111320;
     const isLast = i === points.length - 1;
-    if (filtered.length === 0) {
-      filtered.push({ x: mx, y: my });
+    if (filtered.length === 0 || pt.breakBefore) {
+      filtered.push({ x: mx, y: my, breakBefore: pt.breakBefore });
     } else {
       const prev = filtered[filtered.length - 1];
       const d2 = (mx - prev.x) ** 2 + (my - prev.y) ** 2;
       if (d2 >= 0.0025 || (isLast && filtered.length === 1)) {
         filtered.push({ x: mx, y: my });
       } else if (isLast) {
-        filtered[filtered.length - 1] = { x: mx, y: my };
+        filtered[filtered.length - 1] = { x: mx, y: my, breakBefore: prev.breakBefore };
       }
     }
   }
@@ -67,7 +70,7 @@ function prepareTrajectory(points) {
   const spanMeters = Math.round(Math.max(dxSpan, dySpan));
 
   const segments = [];
-  if (filtered.length === 2) {
+  if (filtered.length === 2 && !filtered[1].breakBefore) {
     const a = filtered[0];
     const b = filtered[1];
     segments.push({
@@ -80,10 +83,14 @@ function prepareTrajectory(points) {
     });
   } else {
     for (let i = 0; i < filtered.length - 1; i++) {
-      const p0 = filtered[Math.max(0, i - 1)];
       const p1 = filtered[i];
       const p2 = filtered[i + 1];
-      const p3 = filtered[Math.min(filtered.length - 1, i + 2)];
+      if (p2.breakBefore) {
+        segments.push({ move: p2 });
+        continue;
+      }
+      const p0 = i > 0 && !p1.breakBefore ? filtered[i - 1] : p1;
+      const p3 = i + 2 < filtered.length && !filtered[i + 2].breakBefore ? filtered[i + 2] : p2;
       segments.push(catmullPoint(p0, p1, p2, p3));
     }
   }
@@ -132,7 +139,7 @@ export function drawTrajectory(canvas, points, accentColor = '#22C55E', scaleLab
     ctx.arc(w * 0.5, h * 0.5, 6, 0, Math.PI * 2);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    if (scaleLabelEl) scaleLabelEl.textContent = 'Ожидание GPS';
+    if (scaleLabelEl) scaleLabelEl.textContent = points?.length ? 'Позиция получена' : 'Ожидание GPS';
     return;
   }
 
@@ -147,7 +154,9 @@ export function drawTrajectory(canvas, points, accentColor = '#22C55E', scaleLab
   const halfH = h * 0.5;
 
   let sx = halfW, sy = halfH, ex = halfW, ey = halfH;
+  const breaks = [];
   const drawPath = () => {
+    breaks.length = 0;
     ctx.beginPath();
     if (prepared.dxSpan < 0.5 && prepared.dySpan < 0.5) {
       ctx.moveTo(halfW, halfH);
@@ -162,6 +171,12 @@ export function drawTrajectory(canvas, points, accentColor = '#22C55E', scaleLab
       ey = mapY(prepared.end.y);
       ctx.moveTo(sx, sy);
       for (const seg of prepared.segments) {
+        if (seg.move) {
+          const x = mapX(seg.move.x), y = mapY(seg.move.y);
+          ctx.moveTo(x, y);
+          breaks.push({ x, y });
+          continue;
+        }
         ctx.bezierCurveTo(mapX(seg.c1x), mapY(seg.c1y), mapX(seg.c2x), mapY(seg.c2y), mapX(seg.endX), mapY(seg.endY));
       }
     }
@@ -185,6 +200,14 @@ export function drawTrajectory(canvas, points, accentColor = '#22C55E', scaleLab
   ctx.lineWidth = 2.6;
   drawPath();
   ctx.stroke();
+
+  // Hollow amber markers indicate a new section, never a traversed gap.
+  if (prepared.start.breakBefore) breaks.push({ x: sx, y: sy });
+  for (const { x, y } of breaks) {
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.stroke();
+  }
 
   // Start point
   ctx.fillStyle = '#121928';

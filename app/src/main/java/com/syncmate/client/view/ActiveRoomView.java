@@ -1024,7 +1024,10 @@ public class ActiveRoomView extends JPanel {
                 state.targetDistance = p.getTotalDistanceMeters();
 
                 if (p.getHasPosition()) {
-                    if (curLat != null && curLon != null) {
+                    long previousFix = state.lastFixMs;
+                    boolean newSection = p.getTrackList().stream()
+                            .anyMatch(pt -> pt.getBreakBefore() && pt.getTimestampMs() > previousFix);
+                    if (!newSection && curLat != null && curLon != null) {
                         state.prevLat = curLat;
                         state.prevLon = curLon;
                         state.hasPrevPos = true;
@@ -1041,6 +1044,7 @@ public class ActiveRoomView extends JPanel {
                     state.hasTargetPos = false;
                 }
             }
+            state.lastFixMs = p.getLastPointAtMs();
         }
         interpStates.keySet().retainAll(activeIds);
 
@@ -1170,6 +1174,7 @@ public class ActiveRoomView extends JPanel {
     }
 
     private static final class ParticipantInterpState {
+        long lastFixMs;
         double prevDistance;
         double targetDistance;
         boolean hasPrevPos;

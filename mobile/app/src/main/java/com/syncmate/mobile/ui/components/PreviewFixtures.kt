@@ -3,6 +3,7 @@ package com.syncmate.mobile.ui.components
 import com.syncmate.mobile.model.GeoMode
 import com.syncmate.mobile.model.GoalType
 import com.syncmate.mobile.model.MobileSection
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.RoomMode
 import com.syncmate.mobile.viewmodel.SyncMateActions
 
@@ -25,10 +26,12 @@ internal object PreviewNoOpActions : SyncMateActions {
         isPublic: Boolean,
         broadcastIntervalSec: Int,
         roomMode: RoomMode,
+        activityType: ActivityType,
         goalType: GoalType,
         goalValue: Double?
     ) = Unit
     override fun onPreviewRoom(inviteCode: String) = Unit
+    override fun onClearRoomPreview() = Unit
     override fun onJoinRoom(inviteCode: String) = Unit
     override fun onLoadPublicRooms(page: Int, query: String) = Unit
     override fun onRefreshRoom() = Unit
@@ -44,9 +47,12 @@ internal object PreviewNoOpActions : SyncMateActions {
     override fun onTransferOwner(newOwnerId: Long) = Unit
     override fun onInviteFriendToRoom(friendUserId: Long) = Unit
     override fun onSendChatMessage(content: String) = Unit
+    override fun onRetryChatMessage(localId: String) = Unit
+    override fun onDismissFailedChatMessage(localId: String) = Unit
     override fun onSelectGeoMode(mode: GeoMode) = Unit
     override fun onSelectSchemaVersion(version: Int) = Unit
     override fun onToggleTracking(enable: Boolean) = Unit
+    override fun onAutoStartTracking() = Unit
     override fun onPausePersonal() = Unit
     override fun onResumePersonal() = Unit
     override fun onFinishPersonal() = Unit

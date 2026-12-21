@@ -7,6 +7,7 @@ import com.syncmate.room.exception.InvalidRoomStateException;
 import com.syncmate.room.exception.RoomAccessDeniedException;
 import com.syncmate.room.exception.RoomNotFoundException;
 import com.syncmate.room.exception.UserBannedException;
+import com.syncmate.telemetry.TelemetryUpdatedEvent;
 import com.syncmate.user.User;
 import com.syncmate.user.UserRepository;
 import org.slf4j.Logger;
@@ -66,6 +67,7 @@ public class RoomService {
         Room room = new Room(request.title().trim(), inviteCode, owner, request.goal(), isPublic);
         room.setBroadcastIntervalSec(broadcastInterval);
         room.setRoomMode(parseRoomMode(request.roomMode()));
+        room.setActivityType(parseActivityType(request.activityType()));
         applyGoalConfig(room, request.goal(), request.goalType(), request.goalValue(), request.goalLat(), request.goalLon());
         Room savedRoom = roomRepository.save(room);
         log.info("Room created: roomId={}, inviteCode={}, isPublic={}, ownerId={}",
@@ -149,6 +151,10 @@ public class RoomService {
             throw new UserBannedException("Вы заблокированы в этой комнате");
         }
 
+        if (room.getStatus() == RoomStatus.FINISHED) {
+            throw new InvalidRoomStateException("Тренировка в этой комнате уже завершена");
+        }
+
         if (room.isEntryClosed()) {
             throw new InvalidRoomStateException("Вход в комнату закрыт владельцем");
         }
@@ -159,6 +165,7 @@ public class RoomService {
 
         room.getParticipants().add(user);
         room.getRecentlyLeftUsers().remove(user);
+        eventPublisher.publishEvent(new TelemetryUpdatedEvent(room.getId()));
         log.info("User joined room: roomId={}, inviteCode={}, userId={}", room.getId(), inviteCode, effectiveUserId);
         return RoomResponse.fromEntity(room);
     }
@@ -283,6 +290,14 @@ public class RoomService {
             return RoomMode.valueOf(raw.trim().toUpperCase());
         } catch (IllegalArgumentException ex) {
             throw new IllegalArgumentException("Недопустимый режим комнаты: " + raw + " (ожидается NORMAL или MARATHON)");
+        }
+    }
+
+    private static ActivityType parseActivityType(String raw) {
+        try {
+            return ActivityType.parseOrDefault(raw);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Недопустимый тип активности: " + raw + " (ожидается RUNNING, WALKING или CYCLING)");
         }
     }
 

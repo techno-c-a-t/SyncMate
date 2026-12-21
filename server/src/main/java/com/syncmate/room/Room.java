@@ -34,6 +34,10 @@ public class Room {
     private RoomMode roomMode = RoomMode.NORMAL;
 
     @Enumerated(EnumType.STRING)
+    @Column(name = "activity_type", nullable = false, columnDefinition = "varchar(32) default 'RUNNING'")
+    private ActivityType activityType = ActivityType.RUNNING;
+
+    @Enumerated(EnumType.STRING)
     @Column(name = "goal_type", nullable = false, columnDefinition = "varchar(32) default 'NONE'")
     private GoalType goalType = GoalType.NONE;
 
@@ -123,6 +127,8 @@ public class Room {
     public void setGoal(String goal) { this.goal = goal; }
     public RoomMode getRoomMode() { return roomMode != null ? roomMode : RoomMode.NORMAL; }
     public void setRoomMode(RoomMode roomMode) { this.roomMode = roomMode != null ? roomMode : RoomMode.NORMAL; }
+    public ActivityType getActivityType() { return activityType != null ? activityType : ActivityType.RUNNING; }
+    public void setActivityType(ActivityType activityType) { this.activityType = activityType != null ? activityType : ActivityType.RUNNING; }
     public GoalType getGoalType() { return goalType != null ? goalType : GoalType.NONE; }
     public void setGoalType(GoalType goalType) { this.goalType = goalType != null ? goalType : GoalType.NONE; }
     public Double getGoalValue() { return goalValue; }

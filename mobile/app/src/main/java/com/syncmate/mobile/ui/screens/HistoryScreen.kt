@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.RoomMode
 import com.syncmate.mobile.model.WorkoutHistoryDetail
 import com.syncmate.mobile.model.WorkoutHistoryParticipant
@@ -178,7 +179,7 @@ private fun HistoryKpiCard(label: String, value: String, modifier: Modifier = Mo
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(text = label, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            Text(text = label, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
             Text(text = value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = TextPrimary)
         }
     }
@@ -207,20 +208,38 @@ private fun HistoryWorkoutCard(item: WorkoutHistorySummary, onClick: () -> Unit)
                     color = TextPrimary,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (item.roomMode == RoomMode.MARATHON) WarningSoft else BgSurfaceAlt
-                ) {
-                    Text(
-                        text = if (item.roomMode == RoomMode.MARATHON) "Марафон" else "Обычный",
-                        color = if (item.roomMode == RoomMode.MARATHON) Warning else TextSecondary,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = AccentSoft
+                    ) {
+                        Text(
+                            text = item.activityType.labelRu,
+                            color = Accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (item.roomMode == RoomMode.MARATHON) WarningSoft else BgSurfaceAlt
+                    ) {
+                        Text(
+                            text = if (item.roomMode == RoomMode.MARATHON) "Марафон" else "Обычный",
+                            color = if (item.roomMode == RoomMode.MARATHON) Warning else TextSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
+            val speedOrPace = if (item.activityType == ActivityType.CYCLING) {
+                formatHistSpeed(item.avgSpeedMps)
+            } else {
+                formatHistPace(item.avgSpeedMps)
+            }
             Text(
-                text = "${formatHistDist(item.totalDistanceMeters)} • ${formatHistDuration(item.activeDurationSec)} • ${formatHistPace(item.avgSpeedMps)} • ${item.caloriesBurned.roundToInt()} ккал",
+                text = "${formatHistDist(item.totalDistanceMeters)} • ${formatHistDuration(item.activeDurationSec)} • $speedOrPace • ${item.caloriesBurned.roundToInt()} ккал",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary
             )
@@ -268,7 +287,7 @@ private fun HistoryDetailContent(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Код: ${s.inviteCode} • Место #${s.myRank} из ${s.participantCount}",
+                        text = "${s.activityType.labelRu} • Код: ${s.inviteCode} • Место #${s.myRank} из ${s.participantCount}",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -292,7 +311,11 @@ private fun HistoryDetailContent(
             ) {
                 HistoryKpiCard("Дистанция", formatHistDist(s.totalDistanceMeters), Modifier.weight(1f))
                 HistoryKpiCard("Время", formatHistDuration(s.activeDurationSec), Modifier.weight(1f))
-                HistoryKpiCard("Ср. темп", formatHistPace(s.avgSpeedMps), Modifier.weight(1f))
+                if (s.activityType == ActivityType.CYCLING) {
+                    HistoryKpiCard("Ср. скорость", formatHistSpeed(s.avgSpeedMps), Modifier.weight(1f))
+                } else {
+                    HistoryKpiCard("Ср. темп", formatHistPace(s.avgSpeedMps), Modifier.weight(1f))
+                }
                 HistoryKpiCard("Калории", "${s.caloriesBurned.roundToInt()} ккал", Modifier.weight(1f))
             }
         }
@@ -410,4 +433,9 @@ private fun formatHistPace(speedMps: Double): String {
     if (speedMps < 0.25) return "—"
     val secPerKm = (1000.0 / speedMps).roundToLong()
     return "${secPerKm / 60L}:${String.format(Locale.US, "%02d мин/км", secPerKm % 60L)}"
+}
+
+private fun formatHistSpeed(speedMps: Double): String {
+    if (speedMps < 0.1) return "—"
+    return String.format(Locale.US, "%.1f км/ч", speedMps * 3.6)
 }

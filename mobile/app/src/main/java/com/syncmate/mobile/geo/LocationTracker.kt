@@ -10,6 +10,7 @@ import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.GeoMode
 import com.syncmate.telemetry.proto.TelemetryPointProto
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +43,14 @@ class LocationTracker(
 
     @Volatile
     private var lastReportedSteps: Int = 0
+
+    @Volatile
+    private var activityType: ActivityType = ActivityType.RUNNING
+
+    fun setActivityType(type: ActivityType) {
+        activityType = type
+        kalmanFilter.setMaxSpeedMps(type.maxSpeedMps)
+    }
 
     fun getLastLat(): Double = lastLat
     fun getLastLon(): Double = lastLon
@@ -150,7 +159,18 @@ class LocationTracker(
         schemaVersion: Int,
         timestampMs: Long = System.currentTimeMillis()
     ): TelemetryPointProto {
-        val angle = stepIndex * MOCK_ANGULAR_STEP_RAD
+        val targetSpeed = when (activityType) {
+            ActivityType.WALKING -> 1.5
+            ActivityType.CYCLING -> 7.5
+            ActivityType.RUNNING -> MOCK_TARGET_SPEED_MPS
+        }
+        val cadenceSpm = when (activityType) {
+            ActivityType.WALKING -> 112.0
+            ActivityType.CYCLING -> 0.0
+            ActivityType.RUNNING -> MOCK_CADENCE_SPM
+        }
+        val angularStep = targetSpeed / MOCK_RADIUS_METERS
+        val angle = stepIndex * angularStep
         val latOffset = (MOCK_RADIUS_METERS * cos(angle)) / METERS_PER_DEGREE_LAT
         val lonMetersPerDegree = METERS_PER_DEGREE_LAT * cos(Math.toRadians(BASE_LAT))
         val lonOffset = (MOCK_RADIUS_METERS * sin(angle)) / lonMetersPerDegree
@@ -162,8 +182,11 @@ class LocationTracker(
 
         // Smooth +/-25m altitude wave around Moscow base elevation
         val altitudeM = (MOCK_BASE_ALTITUDE_M + MOCK_ALTITUDE_AMPLITUDE_M * sin(stepIndex * 0.15)).toFloat()
-        // Realistic running cadence ~170 steps/min (~2.83 steps per 1s tick)
-        val simulatedSteps = ((stepIndex + 1) * (MOCK_CADENCE_SPM / 60.0)).roundToInt()
+        val simulatedSteps = if (cadenceSpm > 0.0) {
+            ((stepIndex + 1) * (cadenceSpm / 60.0)).roundToInt()
+        } else {
+            0
+        }
         lastReportedSteps = simulatedSteps
 
         val builder = TelemetryPointProto.newBuilder()
@@ -175,8 +198,7 @@ class LocationTracker(
             .setAccuracyM(MOCK_ACCURACY_M)
 
         if (schemaVersion >= 2) {
-            // Smooth running pace around 3.2 m/s (3.05..3.35 m/s) and heart rate 145..165 bpm
-            val speed = (MOCK_TARGET_SPEED_MPS + 0.15 * sin(stepIndex * 0.25)).toFloat()
+            val speed = (targetSpeed + 0.15 * sin(stepIndex * 0.25)).toFloat()
             val heartRate = (155.0 + 10.0 * sin(stepIndex * 0.18)).roundToInt().coerceIn(145, 165)
             builder.setSpeedMps(speed)
             builder.setHeartRate(heartRate)
@@ -308,7 +330,13 @@ class LocationTracker(
         onPoint: (TelemetryPointProto) -> Unit,
         onStatusChanged: (String) -> Unit
     ): Boolean {
-        onStatusChanged("Симулятор бега (~3.2 м/с, ~170 шаг/мин)")
+        onStatusChanged(
+            when (activityType) {
+                ActivityType.WALKING -> "Симулятор ходьбы (~1.5 м/с, ~112 шаг/мин)"
+                ActivityType.CYCLING -> "Симулятор вело (~7.5 м/с, 27 км/ч)"
+                ActivityType.RUNNING -> "Симулятор бега (~3.2 м/с, ~170 шаг/мин)"
+            }
+        )
         mockJob = scope.launch {
             while (isActive) {
                 val point = nextMockPoint(mockStepIndex++, schemaVersionProvider())

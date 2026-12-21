@@ -233,8 +233,8 @@ private fun FriendsListTab(
                             )
                             Text(
                                 text = "@${friend.username}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
                             )
                         }
                         if (hasActiveRoom) {
@@ -245,12 +245,12 @@ private fun FriendsListTab(
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Info),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
-                                Text("В комнату", style = MaterialTheme.typography.labelSmall)
+                                Text("В комнату", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                         IconButton(
                             onClick = { onRemove(friend.userId) },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
@@ -337,13 +337,13 @@ private fun FriendRequestsTab(
                             )
                             Text(
                                 text = "@${req.username}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
                             )
                         }
                         IconButton(
                             onClick = { onAccept(req.requestId) },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Check,
@@ -353,7 +353,7 @@ private fun FriendRequestsTab(
                         }
                         IconButton(
                             onClick = { onDecline(req.requestId) },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,

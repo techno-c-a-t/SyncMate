@@ -218,10 +218,26 @@ public class ApiClient {
             Double goalLat,
             Double goalLon
     ) {
+        return createRoom(title, goal, isPublic, broadcastIntervalSec, roomMode, "RUNNING", goalType, goalValue, goalLat, goalLon);
+    }
+
+    public RoomData createRoom(
+            String title,
+            String goal,
+            boolean isPublic,
+            int broadcastIntervalSec,
+            String roomMode,
+            String activityType,
+            String goalType,
+            Double goalValue,
+            Double goalLat,
+            Double goalLon
+    ) {
         UserSession current = model.getSession();
         Long ownerId = current != null ? current.userId() : null;
         int normalizedInterval = broadcastIntervalSec > 0 ? broadcastIntervalSec : 2;
         String normalizedMode = (roomMode != null && !roomMode.isBlank()) ? roomMode : "NORMAL";
+        String normalizedActivity = (activityType != null && !activityType.isBlank()) ? activityType : "RUNNING";
         String normalizedGoalType = (goalType != null && !goalType.isBlank()) ? goalType : "NONE";
         RoomResponse response = send("POST", "/rooms",
                 new CreateRoomRequest(
@@ -231,6 +247,7 @@ public class ApiClient {
                         isPublic,
                         normalizedInterval,
                         normalizedMode,
+                        normalizedActivity,
                         normalizedGoalType,
                         goalValue,
                         goalLat,
@@ -603,6 +620,7 @@ public class ApiClient {
     private static RoomData toRoomData(RoomResponse response) {
         int interval = response.broadcastIntervalSec() > 0 ? response.broadcastIntervalSec() : 2;
         String roomMode = (response.roomMode() != null && !response.roomMode().isBlank()) ? response.roomMode() : "NORMAL";
+        String activityType = (response.activityType() != null && !response.activityType().isBlank()) ? response.activityType() : "RUNNING";
         String goalType = (response.goalType() != null && !response.goalType().isBlank()) ? response.goalType() : "NONE";
         return new RoomData(
                 response.id(),
@@ -622,6 +640,7 @@ public class ApiClient {
                 response.bannedUsers() != null ? response.bannedUsers().stream().map(ApiClient::toRoomMember).toList() : List.of(),
                 response.recentlyLeftUsers() != null ? response.recentlyLeftUsers().stream().map(ApiClient::toRoomMember).toList() : List.of(),
                 roomMode,
+                activityType,
                 goalType,
                 response.goalValue(),
                 response.goalLat(),

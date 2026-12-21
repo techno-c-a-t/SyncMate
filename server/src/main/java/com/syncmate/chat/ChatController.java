@@ -34,7 +34,8 @@ public class ChatController {
             @PathVariable Long roomId,
             @Valid @RequestBody SendMessageRequest request,
             @AuthenticationPrincipal UserPrincipal principal) {
-        ChatMessageResponse created = chatService.sendMessage(roomId, principal.getId(), request.content());
+        ChatMessageResponse created = chatService.sendMessage(
+                roomId, principal.getId(), request.content(), request.clientMessageId());
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 }

@@ -8,7 +8,13 @@ import java.time.Instant;
 import java.util.Objects;
 
 @Entity
-@Table(name = "chat_messages")
+@Table(
+        name = "chat_messages",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uk_chat_room_sender_client_msg",
+                columnNames = {"room_id", "sender_id", "client_message_id"}
+        )
+)
 public class ChatMessage {
 
     @Id
@@ -26,15 +32,23 @@ public class ChatMessage {
     @Column(nullable = false, length = 1000)
     private String content;
 
+    @Column(name = "client_message_id", length = 64)
+    private String clientMessageId;
+
     @Column(nullable = false)
     private Instant createdAt = Instant.now();
 
     public ChatMessage() {}
 
     public ChatMessage(Room room, User sender, String content) {
+        this(room, sender, content, null);
+    }
+
+    public ChatMessage(Room room, User sender, String content, String clientMessageId) {
         this.room = room;
         this.sender = sender;
         this.content = content;
+        this.clientMessageId = clientMessageId;
         this.createdAt = Instant.now();
     }
 
@@ -42,6 +56,7 @@ public class ChatMessage {
     public Room getRoom() { return room; }
     public User getSender() { return sender; }
     public String getContent() { return content; }
+    public String getClientMessageId() { return clientMessageId; }
     public Instant getCreatedAt() { return createdAt; }
 
     @Override

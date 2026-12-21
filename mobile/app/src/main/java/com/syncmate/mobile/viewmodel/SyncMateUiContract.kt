@@ -13,6 +13,7 @@ data class SyncMateUiState(
     // Rooms Hub
     val currentRoom: RoomData? = null,
     val previewRoom: RoomData? = null,
+    val previewQueryCode: String? = null,
     val publicRooms: List<RoomData> = emptyList(),
     val publicRoomsPage: Int = 0,
     val publicRoomsTotalPages: Int = 1,
@@ -20,13 +21,20 @@ data class SyncMateUiState(
     val publicSearchQuery: String = "",
 
     // Active Room: Chat, Telemetry & Foreground Daemon
+    val leavingRoom: Boolean = false,
     val chatMessages: List<ChatMessageData> = emptyList(),
+    val failedChatMessages: List<FailedChatMessage> = emptyList(),
     val wsConnected: Boolean = false,
     val daemonRunning: Boolean = false,
     val telemetrySnapshot: RoomTelemetrySnapshot? = null,
     val betaMode: Boolean = false,
     val geoMode: GeoMode = GeoMode.REAL_GPS,
     val trackingActive: Boolean = false,
+    val autoStartFailed: Boolean = false,
+    val manualTrackingStopped: Boolean = false,
+    val finishPendingUpload: Boolean = false,
+    val personalFinishFailed: Boolean = false,
+    val offlineGpsPoints: Int = 0,
     val telemetrySchemaVersion: Int = 2,
     val hasLocationPermission: Boolean = false,
     val hasActivityPermission: Boolean = false,
@@ -79,10 +87,12 @@ interface SyncMateActions {
         isPublic: Boolean,
         broadcastIntervalSec: Int,
         roomMode: RoomMode = RoomMode.NORMAL,
+        activityType: ActivityType = ActivityType.RUNNING,
         goalType: GoalType = GoalType.NONE,
         goalValue: Double? = null
     )
     fun onPreviewRoom(inviteCode: String)
+    fun onClearRoomPreview()
     fun onJoinRoom(inviteCode: String)
     fun onLoadPublicRooms(page: Int, query: String)
 
@@ -100,11 +110,14 @@ interface SyncMateActions {
     fun onTransferOwner(newOwnerId: Long)
     fun onInviteFriendToRoom(friendUserId: Long)
     fun onSendChatMessage(content: String)
+    fun onRetryChatMessage(localId: String)
+    fun onDismissFailedChatMessage(localId: String)
 
     // Telemetry, Pause, Personal Finish & Geo Daemon
     fun onSelectGeoMode(mode: GeoMode)
     fun onSelectSchemaVersion(version: Int)
     fun onToggleTracking(enable: Boolean)
+    fun onAutoStartTracking()
     fun onPausePersonal()
     fun onResumePersonal()
     fun onFinishPersonal()

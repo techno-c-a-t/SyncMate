@@ -20,10 +20,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Check
@@ -108,6 +113,9 @@ fun ProfileScreen(
     var favoriteActivity by rememberSaveable { mutableStateOf(initialActivity) }
     var selectedColor by rememberSaveable { mutableStateOf(initialColor) }
     var weightText by rememberSaveable { mutableStateOf(initialWeight) }
+    var displayNameError by rememberSaveable { mutableStateOf<String?>(null) }
+    var bioError by rememberSaveable { mutableStateOf<String?>(null) }
+    var activityError by rememberSaveable { mutableStateOf<String?>(null) }
     var weightError by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(
@@ -124,6 +132,9 @@ fun ProfileScreen(
             favoriteActivity = profile.favoriteActivity
             selectedColor = profile.avatarColor
             weightText = formatWeightInput(profile.weightKg)
+            displayNameError = null
+            bioError = null
+            activityError = null
             weightError = null
         }
     }
@@ -190,7 +201,7 @@ fun ProfileScreen(
                                 Text(
                                     text = bio,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TextMuted,
+                                    color = TextSecondary,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -274,9 +285,14 @@ fun ProfileScreen(
 
                 OutlinedTextField(
                     value = displayName,
-                    onValueChange = { displayName = it },
-                    label = { Text("Отображаемое имя") },
+                    onValueChange = {
+                        displayName = it
+                        displayNameError = null
+                    },
+                    label = { Text("Отображаемое имя (до 60 симв.)") },
                     placeholder = { Text("Алексей Бегун") },
+                    supportingText = displayNameError?.let { err -> { Text(err, color = Danger) } },
+                    isError = displayNameError != null,
                     singleLine = true,
                     colors = syncTextFieldColors(),
                     shape = RoundedCornerShape(12.dp),
@@ -285,9 +301,14 @@ fun ProfileScreen(
 
                 OutlinedTextField(
                     value = bio,
-                    onValueChange = { bio = it },
-                    label = { Text("О себе / спортивная цель") },
+                    onValueChange = {
+                        bio = it
+                        bioError = null
+                    },
+                    label = { Text("О себе / спортивная цель (до 500 симв.)") },
                     placeholder = { Text("Готовлюсь к полумарафону из 1:40") },
+                    supportingText = bioError?.let { err -> { Text(err, color = Danger) } },
+                    isError = bioError != null,
                     singleLine = false,
                     maxLines = 3,
                     colors = syncTextFieldColors(),
@@ -297,9 +318,14 @@ fun ProfileScreen(
 
                 OutlinedTextField(
                     value = favoriteActivity,
-                    onValueChange = { favoriteActivity = it },
-                    label = { Text("Любимая активность") },
+                    onValueChange = {
+                        favoriteActivity = it
+                        activityError = null
+                    },
+                    label = { Text("Любимая активность (до 40 симв.)") },
                     placeholder = { Text("Бег") },
+                    supportingText = activityError?.let { err -> { Text(err, color = Danger) } },
+                    isError = activityError != null,
                     singleLine = true,
                     colors = syncTextFieldColors(),
                     shape = RoundedCornerShape(12.dp),
@@ -315,12 +341,13 @@ fun ProfileScreen(
                             weightError = null
                         }
                     },
-                    label = { Text("Вес (кг)") },
+                    label = { Text("Вес (25–250 кг)") },
                     placeholder = { Text("70") },
                     supportingText = {
                         Text(
                             text = weightError ?: "Используется для расчёта калорий (ACSM + рельеф + погода)",
-                            color = if (weightError != null) Danger else TextMuted
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (weightError != null) Danger else TextSecondary
                         )
                     },
                     isError = weightError != null,
@@ -334,43 +361,60 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // 6 цветных кружков выбора цвета аватара
+                // 6 цветных кружков выбора цвета аватара (D4: TalkBack RadioButton + FlowRow для 320dp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Цвет аватара и трека",
                         style = MaterialTheme.typography.labelMedium,
                         color = TextSecondary
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         AvatarPaletteHex.forEach { hex ->
                             val swatch = parseHexColor(hex, Accent)
                             val isSelected = selectedColor.equals(hex, ignoreCase = true)
+                            val colorName = avatarColorLabel(hex)
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(swatch)
-                                    .then(
-                                        if (isSelected) {
-                                            Modifier.border(2.5.dp, Color.White, CircleShape)
-                                        } else {
-                                            Modifier.border(1.dp, BorderColor, CircleShape)
-                                        }
+                                    .selectable(
+                                        selected = isSelected,
+                                        onClick = { selectedColor = hex },
+                                        role = Role.RadioButton
                                     )
-                                    .clickable { selectedColor = hex },
+                                    .semantics {
+                                        contentDescription = "Цвет трека: $colorName"
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Выбран цвет",
-                                        tint = Color(0xFF06131F),
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .then(
+                                            if (isSelected) {
+                                                Modifier.border(2.5.dp, Color.White, CircleShape)
+                                            } else {
+                                                Modifier.border(1.dp, BorderColor, CircleShape)
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = Color(0xFF06131F),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -379,23 +423,41 @@ fun ProfileScreen(
 
                 Button(
                     onClick = {
+                        val cleanName = displayName.trim()
+                        val cleanBio = bio.trim()
+                        val cleanActivity = favoriteActivity.trim()
                         val trimmedWeight = weightText.replace(',', '.').trim()
-                        val resolvedWeight = if (trimmedWeight.isEmpty()) {
-                            70.0
-                        } else {
-                            trimmedWeight.toDoubleOrNull()
+                        val resolvedWeight = trimmedWeight.toDoubleOrNull()
+
+                        var hasError = false
+                        if (cleanName.length > 60) {
+                            displayNameError = "Отображаемое имя не должно превышать 60 символов"
+                            hasError = true
+                        }
+                        if (cleanBio.length > 500) {
+                            bioError = "Описание не должно превышать 500 символов"
+                            hasError = true
+                        }
+                        if (cleanActivity.length > 40) {
+                            activityError = "Любимая активность не должна превышать 40 символов"
+                            hasError = true
                         }
                         if (resolvedWeight == null || resolvedWeight !in 25.0..250.0) {
                             weightError = "Укажите вес от 25 до 250 кг"
-                            return@Button
+                            hasError = true
                         }
+                        if (hasError) return@Button
+
+                        displayNameError = null
+                        bioError = null
+                        activityError = null
                         weightError = null
                         actions.onSaveProfile(
-                            displayName = displayName.trim(),
-                            bio = bio.trim(),
+                            displayName = cleanName,
+                            bio = cleanBio,
                             avatarColor = selectedColor,
-                            favoriteActivity = favoriteActivity.trim().ifBlank { "Бег" },
-                            weightKg = resolvedWeight
+                            favoriteActivity = cleanActivity.ifBlank { "Бег" },
+                            weightKg = resolvedWeight!!
                         )
                     },
                     enabled = !uiState.isLoading,
@@ -406,7 +468,7 @@ fun ProfileScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
+                        .height(48.dp)
                 ) {
                     Text("Сохранить", fontWeight = FontWeight.Bold)
                 }
@@ -576,8 +638,8 @@ fun ProfileScreen(
                     Text("Сервер", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     Text(
                         text = uiState.serverBaseUrl,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End,
@@ -651,6 +713,16 @@ fun ProfileScreen(
             }
         }
     }
+}
+
+private fun avatarColorLabel(hex: String): String = when (hex.trim().uppercase(Locale.US)) {
+    "#22C55E" -> "Изумрудный"
+    "#38BDF8" -> "Небесный"
+    "#A855F7" -> "Фиолетовый"
+    "#F59E0B" -> "Янтарный"
+    "#EF4444" -> "Алый"
+    "#EC4899" -> "Розовый"
+    else -> hex
 }
 
 private fun formatWeightInput(weightKg: Double): String {

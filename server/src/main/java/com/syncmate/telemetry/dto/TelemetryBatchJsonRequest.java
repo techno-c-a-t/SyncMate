@@ -4,5 +4,6 @@ import java.util.List;
 
 public record TelemetryBatchJsonRequest(
         Integer schemaVersion,
-        List<TelemetryPointJsonDto> points
+        List<TelemetryPointJsonDto> points,
+        String uploadId
 ) {}

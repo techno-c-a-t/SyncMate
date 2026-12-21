@@ -2,6 +2,7 @@ package com.syncmate.mobile.network
 
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.ChatMessageData
 import com.syncmate.mobile.model.FriendData
 import com.syncmate.mobile.model.FriendRequestData
@@ -196,7 +197,7 @@ class SyncMateApi(
             authenticated = true,
             Array<TrackCoordDto>::class.java
         ) ?: emptyArray()
-        return arr.map { TrackPoint(it.lat ?: 0.0, it.lon ?: 0.0, it.timestampMs ?: 0L, it.altitudeM) }
+        return arr.map { TrackPoint(it.lat ?: 0.0, it.lon ?: 0.0, it.timestampMs ?: 0L, it.altitudeM, it.breakBefore) }
     }
 
     fun refresh(): UserSession {
@@ -322,6 +323,7 @@ class SyncMateApi(
         isPublic: Boolean,
         broadcastIntervalSec: Int = 2,
         roomMode: RoomMode = RoomMode.NORMAL,
+        activityType: ActivityType = ActivityType.RUNNING,
         goalType: GoalType = GoalType.NONE,
         goalValue: Double? = null,
         goalLat: Double? = null,
@@ -339,6 +341,7 @@ class SyncMateApi(
                 isPublic = isPublic,
                 broadcastIntervalSec = validInterval,
                 roomMode = roomMode.name,
+                activityType = activityType.name,
                 goalType = goalType.name,
                 goalValue = goalValue,
                 goalLat = goalLat,
@@ -556,11 +559,11 @@ class SyncMateApi(
         return list.map { it.toModel() }
     }
 
-    fun sendChatMessage(roomId: Long, content: String): ChatMessageData {
+    fun sendChatMessage(roomId: Long, content: String, clientMessageId: String? = null): ChatMessageData {
         val dto = sendJson(
             "POST",
             "/rooms/$roomId/messages",
-            SendMessageRequestDto(content),
+            SendMessageRequestDto(content, clientMessageId),
             authenticated = true,
             ChatMessageResponseDto::class.java
         ) ?: throw ApiException(500, "EMPTY_RESPONSE", "Пустой ответ при отправке сообщения")
@@ -614,10 +617,12 @@ class SyncMateApi(
     fun ingestTelemetryBatchProto(
         roomId: Long,
         schemaVersion: Int,
-        points: List<TelemetryPointProto>
+        points: List<TelemetryPointProto>,
+        uploadId: String = ""
     ): TelemetryAckProto {
         val batch = TelemetryBatchProto.newBuilder()
             .setSchemaVersion(schemaVersion.coerceIn(1, 2))
+            .setUploadId(uploadId)
             .addAllPoints(points)
             .build()
         val rawBody = batch.toByteArray().toRequestBody(PROTOBUF_MEDIA_TYPE)
@@ -749,7 +754,8 @@ class SyncMateApi(
             return try {
                 refresh()
                 true
-            } catch (_: Exception) {
+            } catch (e: ApiException) {
+                if (e.statusCode !in listOf(400, 401, 403)) throw e
                 false
             }
         }
@@ -810,8 +816,10 @@ class SyncMateApi(
                 cleaned = "http://$cleaned"
             }
             cleaned = cleaned.trimEnd('/')
-            if (!cleaned.endsWith("/api/v1", ignoreCase = true)) {
-                cleaned = "$cleaned/api/v1"
+            cleaned = if (cleaned.endsWith("/api/v1", ignoreCase = true)) {
+                cleaned.dropLast("/api/v1".length) + "/api/v1"
+            } else {
+                "$cleaned/api/v1"
             }
             return cleaned
         }
@@ -966,6 +974,7 @@ class SyncMateApi(
         val isPublic: Boolean,
         val broadcastIntervalSec: Int,
         val roomMode: String = RoomMode.NORMAL.name,
+        val activityType: String = ActivityType.RUNNING.name,
         val goalType: String = GoalType.NONE.name,
         val goalValue: Double? = null,
         val goalLat: Double? = null,
@@ -1003,6 +1012,7 @@ class SyncMateApi(
         val status: String?,
         val goal: String?,
         val roomMode: String? = null,
+        val activityType: String? = null,
         val goalType: String? = null,
         val goalValue: Double? = null,
         val goalLat: Double? = null,
@@ -1026,6 +1036,7 @@ class SyncMateApi(
             status = parseRoomStatus(status),
             goal = goal,
             roomMode = parseRoomMode(roomMode),
+            activityType = ActivityType.fromRaw(activityType),
             goalType = parseGoalType(goalType),
             goalValue = goalValue,
             goalLat = goalLat,
@@ -1089,7 +1100,10 @@ class SyncMateApi(
         )
     }
 
-    private data class SendMessageRequestDto(val content: String)
+    private data class SendMessageRequestDto(
+        val content: String,
+        val clientMessageId: String? = null
+    )
 
     private data class ChatMessageResponseDto(
         val id: Long?,
@@ -1099,6 +1113,7 @@ class SyncMateApi(
         val senderDisplayName: String?,
         val senderAvatarColor: String?,
         val content: String?,
+        val clientMessageId: String?,
         val createdAt: String?
     ) {
         fun toModel() = ChatMessageData(
@@ -1109,6 +1124,7 @@ class SyncMateApi(
             senderDisplayName = senderDisplayName,
             senderAvatarColor = senderAvatarColor?.takeIf { it.isNotBlank() } ?: "#22C55E",
             content = content ?: "",
+            clientMessageId = clientMessageId?.takeIf { it.isNotBlank() },
             createdAt = createdAt
         )
     }
@@ -1122,7 +1138,7 @@ class SyncMateApi(
     private data class GoogleConfigResponseDto(val enabled: Boolean?, val clientId: String?, val hasWebCodeFlow: Boolean?)
     private data class GoogleAuthUrlResponseDto(val authUrl: String?, val state: String?)
     private data class GoogleCodeLoginRequestDto(val code: String, val redirectUri: String, val state: String)
-    private data class TrackCoordDto(val lat: Double?, val lon: Double?, val timestampMs: Long?, val altitudeM: Float?)
+    private data class TrackCoordDto(val lat: Double?, val lon: Double?, val timestampMs: Long?, val altitudeM: Float?, val breakBefore: Boolean)
 
     private data class HistoryTotalsDto(
         val totalWorkouts: Long?,
@@ -1144,6 +1160,7 @@ class SyncMateApi(
         val inviteCode: String?,
         val roomStatus: String?,
         val roomMode: String?,
+        val activityType: String? = null,
         val goalType: String?,
         val goalValue: Double?,
         val startedAt: String?,
@@ -1172,6 +1189,7 @@ class SyncMateApi(
             inviteCode = inviteCode ?: "",
             roomStatus = roomStatus ?: "FINISHED",
             roomMode = runCatching { RoomMode.valueOf(roomMode ?: "NORMAL") }.getOrDefault(RoomMode.NORMAL),
+            activityType = ActivityType.fromRaw(activityType),
             goalType = runCatching { GoalType.valueOf(goalType ?: "NONE") }.getOrDefault(GoalType.NONE),
             goalValue = goalValue,
             startedAt = startedAt,
@@ -1260,7 +1278,7 @@ class SyncMateApi(
         fun toModel() = WorkoutHistoryDetail(
             summary = summary?.toModel() ?: WorkoutHistorySummary(0L, "", "", "FINISHED"),
             participants = participants?.map { it.toModel() } ?: emptyList(),
-            myTrack = myTrack?.map { TrackPoint(it.lat ?: 0.0, it.lon ?: 0.0, it.timestampMs ?: 0L, it.altitudeM) } ?: emptyList()
+            myTrack = myTrack?.map { TrackPoint(it.lat ?: 0.0, it.lon ?: 0.0, it.timestampMs ?: 0L, it.altitudeM, it.breakBefore) } ?: emptyList()
         )
     }
 }

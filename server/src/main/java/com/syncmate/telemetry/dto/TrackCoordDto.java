@@ -4,5 +4,6 @@ public record TrackCoordDto(
         double lat,
         double lon,
         long timestampMs,
-        Float altitudeM
+        Float altitudeM,
+        boolean breakBefore
 ) {}

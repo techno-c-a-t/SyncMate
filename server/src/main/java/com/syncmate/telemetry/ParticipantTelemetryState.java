@@ -116,6 +116,26 @@ public class ParticipantTelemetryState {
     @Column(name = "high_speed_no_steps_streak", nullable = false, columnDefinition = "integer default 0")
     private int highSpeedNoStepsStreak = 0;
 
+    // Keep a single unconfirmed fix across HTTP batches, WS reconnects and restarts.
+    @Embedded
+    private PendingFix pendingFix;
+
+    @Column(name = "last_upload_id", length = 64)
+    private String lastUploadId;
+
+    @Column(name = "last_upload_accepted")
+    private Integer lastUploadAccepted;
+
+    String getLastUploadId() { return lastUploadId; }
+    int getLastUploadAccepted() { return lastUploadAccepted; }
+    void rememberUpload(String id, int accepted) {
+        lastUploadId = id;
+        lastUploadAccepted = accepted;
+    }
+
+    PendingFix getPendingFix() { return pendingFix; }
+    void setPendingFix(PendingFix pendingFix) { this.pendingFix = pendingFix; }
+
     public ParticipantTelemetryState() {}
 
     public ParticipantTelemetryState(Room room, User user) {

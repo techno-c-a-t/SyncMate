@@ -44,6 +44,7 @@ public class TrajectoryCanvas extends JComponent {
     private int cachedWidth = -1;
     private int cachedHeight = -1;
     private Path2D.Double cachedPath;
+    private final List<Ellipse2D.Double> gapMarkers = new ArrayList<>();
     private int cachedPointCount = 0;
     private double cachedStartX;
     private double cachedStartY;
@@ -153,6 +154,7 @@ public class TrajectoryCanvas extends JComponent {
         cachedHeight = h;
         geometryDirty = false;
 
+        gapMarkers.clear();
         double[][] pts = projectPoints();
         if (pts.length == 0) {
             cachedPointCount = 0;
@@ -193,6 +195,8 @@ public class TrajectoryCanvas extends JComponent {
         // Filter out near-duplicate consecutive screen points while always preserving first and last
         double[] sx = new double[pts.length];
         double[] sy = new double[pts.length];
+        boolean[] breaks = new boolean[pts.length];
+        breaks[0] = pts[0][2] != 0;
         int count = 0;
         sx[count] = rawSx[0];
         sy[count] = rawSy[0];
@@ -201,7 +205,8 @@ public class TrajectoryCanvas extends JComponent {
         for (int i = 1; i < pts.length; i++) {
             boolean isLast = (i == pts.length - 1);
             double distPx = Math.hypot(rawSx[i] - sx[count - 1], rawSy[i] - sy[count - 1]);
-            if (distPx >= MIN_SCREEN_STEP_PX) {
+            if (pts[i][2] != 0 || distPx >= MIN_SCREEN_STEP_PX) {
+                breaks[count] = pts[i][2] != 0;
                 sx[count] = rawSx[i];
                 sy[count] = rawSy[i];
                 count++;
@@ -217,27 +222,34 @@ public class TrajectoryCanvas extends JComponent {
         cachedHeadX = sx[count - 1];
         cachedHeadY = sy[count - 1];
         cachedScale = scale;
-        cachedPath = count >= 2 ? buildCatmullRomPath(sx, sy, count) : null;
+        for (int i = 0; i < count; i++) {
+            if (breaks[i]) gapMarkers.add(new Ellipse2D.Double(sx[i] - 7, sy[i] - 7, 14, 14));
+        }
+        cachedPath = count >= 2 ? buildCatmullRomPath(sx, sy, breaks, count) : null;
     }
 
     /**
      * Converts filtered screen points into a smooth centripetal Catmull-Rom spline
      * represented as cubic Bezier segments passing strictly through every point.
      */
-    private static Path2D.Double buildCatmullRomPath(double[] sx, double[] sy, int n) {
+    private static Path2D.Double buildCatmullRomPath(double[] sx, double[] sy, boolean[] breaks, int n) {
         Path2D.Double path = new Path2D.Double();
         path.moveTo(sx[0], sy[0]);
 
         for (int i = 0; i < n - 1; i++) {
+            if (breaks[i + 1]) {
+                path.moveTo(sx[i + 1], sy[i + 1]);
+                continue;
+            }
             double p1x = sx[i];
             double p1y = sy[i];
             double p2x = sx[i + 1];
             double p2y = sy[i + 1];
 
-            double p0x = (i > 0) ? sx[i - 1] : (2.0 * p1x - p2x);
-            double p0y = (i > 0) ? sy[i - 1] : (2.0 * p1y - p2y);
-            double p3x = (i + 2 < n) ? sx[i + 2] : (2.0 * p2x - p1x);
-            double p3y = (i + 2 < n) ? sy[i + 2] : (2.0 * p2y - p1y);
+            double p0x = (i > 0 && !breaks[i]) ? sx[i - 1] : (2.0 * p1x - p2x);
+            double p0y = (i > 0 && !breaks[i]) ? sy[i - 1] : (2.0 * p1y - p2y);
+            double p3x = (i + 2 < n && !breaks[i + 2]) ? sx[i + 2] : (2.0 * p2x - p1x);
+            double p3y = (i + 2 < n && !breaks[i + 2]) ? sy[i + 2] : (2.0 * p2y - p1y);
 
             double d1 = Math.sqrt(Math.hypot(p1x - p0x, p1y - p0y));
             double d2 = Math.sqrt(Math.hypot(p2x - p1x, p2y - p1y));
@@ -302,6 +314,7 @@ public class TrajectoryCanvas extends JComponent {
             }
         }
 
+        if (validTrack.size() > 1 && validTrack.get(1).getBreakBefore()) validTrack.remove(0);
         int baseCount = validTrack.size();
         boolean hasHead = interpLat != null && interpLon != null
                 && Double.isFinite(interpLat) && Double.isFinite(interpLon);
@@ -333,9 +346,10 @@ public class TrajectoryCanvas extends JComponent {
         }
 
         int total = baseCount + (appendHead ? 1 : 0);
-        double[][] projected = new double[total][2];
+        double[][] projected = new double[total][3];
         for (int i = 0; i < baseCount; i++) {
             TrackCoordProto pt = validTrack.get(i);
+            projected[i][2] = pt.getBreakBefore() ? 1 : 0;
             projected[i][0] = (pt.getLon() - lon0) * cosLat0 * METERS_PER_DEG_LAT;
             projected[i][1] = (pt.getLat() - lat0) * METERS_PER_DEG_LAT;
         }
@@ -374,6 +388,10 @@ public class TrajectoryCanvas extends JComponent {
             g2.setStroke(new BasicStroke(1.6f));
             g2.draw(new Ellipse2D.Double(cachedStartX - 4.0, cachedStartY - 4.0, 8.0, 8.0));
         }
+
+        g2.setColor(Color.decode("#F59E0B"));
+        g2.setStroke(new BasicStroke(2f));
+        for (Ellipse2D marker : gapMarkers) g2.draw(marker);
 
         // Current head point with glowing halo
         g2.setColor(new Color(r, gr, b, 36));

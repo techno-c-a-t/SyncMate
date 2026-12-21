@@ -126,14 +126,12 @@ def main():
                 si_nonfriend == 403 and si_friend == 201 and si_list == 200 and len(inv_list) >= 1 and si_acc == 200,
                 f"nonFriend={si_nonfriend}, accept={si_acc}")
 
-    # 7. Строгий запрет на >1 комнату (включая FINISHED)
+    # 7. Строгий запрет на >1 комнату в активном состоянии
     s_double_create, _ = request("POST", "/rooms", {"title": "Вторая комната", "isPublic": False}, token=t2)
     request("POST", f"/rooms/{pub_id}/start", token=t1)
-    request("POST", f"/rooms/{pub_id}/finish", token=t1)
-    s_double_finished, _ = request("POST", "/rooms", {"title": "После финиша", "isPublic": False}, token=t2)
-    assert_test(7, "Запрет находиться в >1 комнате (даже если текущая FINISHED)",
-                s_double_create == 409 and s_double_finished == 409,
-                f"doubleCreate={s_double_create}, doubleFinished={s_double_finished}")
+    assert_test(7, "Запрет находиться в >1 комнате во время тренировки",
+                s_double_create == 409,
+                f"doubleCreate={s_double_create}")
 
     # 8. Чат комнаты (участники могут, посторонний получает 403)
     sm1, msg1 = request("POST", f"/rooms/{pub_id}/messages", {"content": "Всем привет на старте!"}, token=t1)
@@ -144,7 +142,7 @@ def main():
                 sm1 == 201 and sm2 == 201 and sm_list == 200 and len(msgs) == 1 and msgs[0]["id"] == msg2["id"] and sm_forbid == 403,
                 f"afterId count={len(msgs)}, outsider={sm_forbid}")
 
-    # 9. Модерация: кик -> recentlyLeft -> бан -> разбан -> закрытие входа -> передача прав
+    # 9. Модерация: кик -> recentlyLeft -> бан -> разбан -> закрытие входа -> передача прав -> запрет повторного входа после FINISHED
     sk, kicked_room = request("POST", f"/rooms/{pub_id}/kick/{id2}", token=t1)
     sb, banned_room = request("POST", f"/rooms/{pub_id}/ban/{id2}", token=t1)
     su, unbanned_room = request("DELETE", f"/rooms/{pub_id}/ban/{id2}", token=t1)
@@ -153,14 +151,17 @@ def main():
     request("PUT", f"/rooms/{pub_id}/entry", {"entryClosed": False}, token=t1)
     request("POST", f"/rooms/join/{pub_code}", token=t2)
     st_own, transferred_room = request("POST", f"/rooms/{pub_id}/transfer-owner/{id2}", token=t1)
+    request("POST", f"/rooms/{pub_id}/finish", token=t2)
+    s_double_finished, _ = request("POST", "/rooms", {"title": "После финиша", "isPublic": False}, token=t1)
 
-    assert_test(9, "Модерация (kick, ban recentlyLeft, unban, entryClosed, transferOwner)",
+    assert_test(9, "Модерация (kick, ban recentlyLeft, unban, entryClosed, transferOwner, FINISHED lock)",
                 sk == 200 and any(m["id"] == id2 for m in kicked_room.get("recentlyLeftUsers", []))
                 and sb == 200 and any(m["id"] == id2 for m in banned_room.get("bannedUsers", []))
                 and su == 200 and len(unbanned_room.get("bannedUsers", [])) == 0
                 and se == 200 and sj_closed == 409
-                and st_own == 200 and transferred_room.get("ownerId") == id2,
-                f"newOwner={transferred_room.get('ownerUsername')}")
+                and st_own == 200 and transferred_room.get("ownerId") == id2
+                and s_double_finished == 409,
+                f"newOwner={transferred_room.get('ownerUsername')}, doubleFinished={s_double_finished}")
 
     # Cleanup
     request("POST", f"/rooms/{pub_id}/leave", token=t1)

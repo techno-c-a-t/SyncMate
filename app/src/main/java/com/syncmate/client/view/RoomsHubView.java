@@ -52,6 +52,7 @@ public class RoomsHubView extends JPanel {
                 boolean isPublic,
                 int broadcastIntervalSec,
                 String roomMode,
+                String activityType,
                 String goalType,
                 Double goalValue
         );
@@ -150,18 +151,8 @@ public class RoomsHubView extends JPanel {
         createCard.add(goalValuePanel, "growx, hidemode 3");
 
         createCard.add(UiFactory.mutedLabel("Тип активности"));
-        sportControl = new SegmentedControl(List.of("Бег", "Ходьба", "Велосипед"));
-        sportControl.setSoonIndex(1, true);
-        sportControl.setSoonIndex(2, true);
-        sportControl.setOnSelected(idx -> {
-            if (idx == 1) {
-                sportControl.setSelectedIndex(0);
-                notifyNotImplemented("Режим «Ходьба»");
-            } else if (idx == 2) {
-                sportControl.setSelectedIndex(0);
-                notifyNotImplemented("Режим «Велосипед»");
-            }
-        });
+        sportControl = new SegmentedControl(List.of("Бег", "Ходьба", "Вело"));
+        sportControl.setSelectedIndex(0);
         createCard.add(sportControl, "growx");
 
         createCard.add(UiFactory.mutedLabel("Доступ"));
@@ -187,12 +178,17 @@ public class RoomsHubView extends JPanel {
                         ? BROADCAST_INTERVALS[intervalIdx]
                         : 2;
                 String roomMode = roomModeControl.getSelectedIndex() == 1 ? "MARATHON" : "NORMAL";
+                String activityType = switch (sportControl.getSelectedIndex()) {
+                    case 1 -> "WALKING";
+                    case 2 -> "CYCLING";
+                    default -> "RUNNING";
+                };
                 int goalIdx = goalTypeCombo.getSelectedIndex();
                 String goalType = (goalIdx >= 0 && goalIdx < GOAL_TYPE_CODES.length)
                         ? GOAL_TYPE_CODES[goalIdx]
                         : "NONE";
                 Double goalValue = parseGoalValue(goalType);
-                onCreateRoom.onCreate(title, goal, isPublic, broadcastIntervalSec, roomMode, goalType, goalValue);
+                onCreateRoom.onCreate(title, goal, isPublic, broadcastIntervalSec, roomMode, activityType, goalType, goalValue);
             }
         });
         createCard.add(createBtn, "growx, h 42!, gaptop 6");

@@ -71,7 +71,7 @@ export class SyncMateApi {
     localStorage.setItem(STORAGE_BETA, String(this.betaMode));
   }
 
-  async request(method, path, body = null, auth = true, retryOn401 = true) {
+  async request(method, path, body = null, auth = true, retryOn401 = true, signal = undefined) {
     const headers = {};
     if (body !== null) {
       headers['Content-Type'] = 'application/json';
@@ -85,6 +85,7 @@ export class SyncMateApi {
 
     const res = await fetch(`${this.baseUrl}${path}`, {
       method,
+      signal,
       headers,
       body: body !== null ? JSON.stringify(body) : undefined
     });
@@ -92,7 +93,7 @@ export class SyncMateApi {
     if (res.status === 401 && auth && retryOn401 && this.session?.refreshToken) {
       const refreshed = await this.tryRefresh();
       if (refreshed) {
-        return this.request(method, path, body, auth, false);
+        return this.request(method, path, body, auth, false, signal);
       }
     }
 
@@ -107,7 +108,7 @@ export class SyncMateApi {
     }
 
     if (!res.ok) {
-      const errCode = json?.code || `HTTP_${res.status}`;
+      const errCode = json?.errorCode || json?.code || `HTTP_${res.status}`;
       const isHtml = /^\s*</.test(text || '');
       const cleanText = isHtml ? '' : (text || '').trim().slice(0, 240);
       const errMsg = json?.message || cleanText || `Ошибка сервера (${res.status})`;
@@ -123,10 +124,11 @@ export class SyncMateApi {
       try {
         const data = await this.request('POST', '/auth/refresh', {
           refreshToken: this.session.refreshToken
-        }, false, false);
+        }, false, false, AbortSignal.timeout(12000));
         this.setSession(data);
         return true;
-      } catch {
+      } catch (err) {
+        if (![400, 401, 403].includes(err.status)) throw err;
         this.setSession(null);
         return false;
       } finally {
@@ -208,7 +210,7 @@ export class SyncMateApi {
       throw e;
     }
   }
-  getRoomById(id) { return this.request('GET', `/rooms/${id}`, null, true); }
+  getRoomById(id, signal = undefined) { return this.request('GET', `/rooms/${id}`, null, true, true, signal); }
   previewRoom(code) { return this.request('GET', `/rooms/join/${encodeURIComponent(code)}`, null, true); }
   joinRoom(code) { return this.request('POST', `/rooms/join/${encodeURIComponent(code)}`, {}, true); }
   createRoom(payload) { return this.request('POST', '/rooms', payload, true); }
@@ -229,17 +231,18 @@ export class SyncMateApi {
   acceptInvite(inviteId) { return this.request('POST', `/rooms/invites/${inviteId}/accept`, null, true); }
   declineInvite(inviteId) { return this.request('POST', `/rooms/invites/${inviteId}/decline`, null, true); }
 
-  getChatMessages(roomId, afterId = null) {
+  getChatMessages(roomId, afterId = null, signal = undefined) {
     const suffix = afterId ? `?afterId=${afterId}` : '';
-    return this.request('GET', `/rooms/${roomId}/messages${suffix}`, null, true);
+    return this.request('GET', `/rooms/${roomId}/messages${suffix}`, null, true, true, signal);
   }
-  sendChatMessage(roomId, content) {
-    return this.request('POST', `/rooms/${roomId}/messages`, { content }, true);
+  sendChatMessage(roomId, content, clientMessageId = null) {
+    const body = clientMessageId ? { content, clientMessageId } : { content };
+    return this.request('POST', `/rooms/${roomId}/messages`, body, true);
   }
 
-  getTelemetrySnapshot(roomId) { return this.request('GET', `/rooms/${roomId}/telemetry/snapshot`, null, true); }
-  ingestTelemetry(roomId, schemaVersion, points) {
-    return this.request('POST', `/rooms/${roomId}/telemetry`, { schemaVersion, points }, true);
+  getTelemetrySnapshot(roomId, signal = undefined) { return this.request('GET', `/rooms/${roomId}/telemetry/snapshot`, null, true, true, signal); }
+  ingestTelemetry(roomId, schemaVersion, points, uploadId) {
+    return this.request('POST', `/rooms/${roomId}/telemetry`, { schemaVersion, points, uploadId }, true, true, AbortSignal.timeout(12000));
   }
   pausePersonal(roomId) { return this.request('POST', `/rooms/${roomId}/telemetry/pause`, null, true); }
   resumePersonal(roomId) { return this.request('POST', `/rooms/${roomId}/telemetry/resume`, null, true); }
@@ -258,8 +261,8 @@ export class SyncMateApi {
   getHistoryDetail(roomId) {
     return this.request('GET', `/history/${roomId}`, null, true);
   }
-  getHistoryTrack(roomId, userId = null) {
+  getHistoryTrack(roomId, userId = null, signal = undefined) {
     const q = userId != null ? `?userId=${encodeURIComponent(userId)}` : '';
-    return this.request('GET', `/history/${roomId}/track${q}`, null, true);
+    return this.request('GET', `/history/${roomId}/track${q}`, null, true, true, signal);
   }
 }

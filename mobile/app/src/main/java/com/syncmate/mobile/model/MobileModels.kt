@@ -18,6 +18,22 @@ enum class RoomMode {
     MARATHON
 }
 
+enum class ActivityType(
+    val labelRu: String,
+    val maxSpeedMps: Double,
+    val maxSingleJumpMeters: Double,
+    val usesSteps: Boolean
+) {
+    RUNNING("Бег", 12.5, 150.0, true),
+    WALKING("Ходьба", 4.2, 80.0, true),
+    CYCLING("Вело", 25.0, 300.0, false);
+
+    companion object {
+        fun fromRaw(raw: String?): ActivityType =
+            runCatching { valueOf((raw ?: "RUNNING").trim().uppercase()) }.getOrDefault(RUNNING)
+    }
+}
+
 enum class GoalType {
     NONE,
     DISTANCE_METERS,
@@ -78,6 +94,7 @@ data class RoomData(
     val status: RoomStatus,
     val goal: String? = null,
     val roomMode: RoomMode = RoomMode.NORMAL,
+    val activityType: ActivityType = ActivityType.RUNNING,
     val goalType: GoalType = GoalType.NONE,
     val goalValue: Double? = null,
     val goalLat: Double? = null,
@@ -157,16 +174,25 @@ data class ChatMessageData(
     val senderDisplayName: String? = null,
     val senderAvatarColor: String = "#22C55E",
     val content: String,
+    val clientMessageId: String? = null,
     val createdAt: String? = null
 ) {
     fun effectiveSenderName(): String = senderDisplayName?.takeIf { it.isNotBlank() } ?: senderUsername
 }
 
+data class FailedChatMessage(
+    val localId: String,
+    val content: String,
+    val error: String,
+    val retrying: Boolean = false
+)
+
 data class TrackPoint(
     val lat: Double,
     val lon: Double,
     val timestampMs: Long,
-    val altitudeM: Float? = null
+    val altitudeM: Float? = null,
+    val breakBefore: Boolean = false
 )
 
 data class ParticipantTelemetry(
@@ -211,6 +237,7 @@ data class RoomTelemetrySnapshot(
     val roomStatus: String,
     val participants: List<ParticipantTelemetry> = emptyList(),
     val roomMode: RoomMode = RoomMode.NORMAL,
+    val activityType: ActivityType = ActivityType.RUNNING,
     val goalType: GoalType = GoalType.NONE,
     val goalValue: Double = 0.0,
     val startedAtMs: Long = 0L,
@@ -250,6 +277,7 @@ data class WorkoutHistorySummary(
     val inviteCode: String,
     val roomStatus: String,
     val roomMode: RoomMode = RoomMode.NORMAL,
+    val activityType: ActivityType = ActivityType.RUNNING,
     val goalType: GoalType = GoalType.NONE,
     val goalValue: Double? = null,
     val startedAt: String? = null,

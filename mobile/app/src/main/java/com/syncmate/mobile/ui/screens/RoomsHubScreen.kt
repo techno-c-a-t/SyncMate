@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.GoalType
 import com.syncmate.mobile.model.RoomData
 import com.syncmate.mobile.model.RoomInviteData
@@ -431,25 +432,28 @@ private fun PublicRoomCard(
                 StatusPill(text = statusText, color = statusColor)
             }
 
-            if (room.roomMode == RoomMode.MARATHON || structuredGoal != null) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (room.roomMode == RoomMode.MARATHON) {
-                        StatusPill(
-                            text = "Марафон",
-                            color = Purple,
-                            backgroundColor = PurpleSoft
-                        )
-                    }
-                    if (structuredGoal != null) {
-                        StatusPill(
-                            text = structuredGoal,
-                            color = Info,
-                            backgroundColor = InfoSoft
-                        )
-                    }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusPill(
+                    text = room.activityType.labelRu,
+                    color = Accent,
+                    backgroundColor = AccentSoft
+                )
+                if (room.roomMode == RoomMode.MARATHON) {
+                    StatusPill(
+                        text = "Марафон",
+                        color = Purple,
+                        backgroundColor = PurpleSoft
+                    )
+                }
+                if (structuredGoal != null) {
+                    StatusPill(
+                        text = structuredGoal,
+                        color = Info,
+                        backgroundColor = InfoSoft
+                    )
                 }
             }
 
@@ -471,15 +475,15 @@ private fun PublicRoomCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Организатор: ${room.ownerUsername} • Участников: $membersCount",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Код: ${room.inviteCode} • Тик ${room.broadcastIntervalSec}с",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = Info,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -488,9 +492,10 @@ private fun PublicRoomCard(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
+                val canJoin = !room.entryClosed && room.status != RoomStatus.FINISHED
                 Button(
                     onClick = onJoin,
-                    enabled = !room.entryClosed,
+                    enabled = canJoin,
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Accent,
@@ -499,7 +504,11 @@ private fun PublicRoomCard(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = if (room.entryClosed) "Закрыто" else "Войти",
+                        text = when {
+                            room.status == RoomStatus.FINISHED -> "Завершена"
+                            room.entryClosed -> "Закрыто"
+                            else -> "Войти"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -517,6 +526,7 @@ private fun CreateRoomTab(
         isPublic: Boolean,
         broadcastIntervalSec: Int,
         roomMode: RoomMode,
+        activityType: ActivityType,
         goalType: GoalType,
         goalValue: Double?
     ) -> Unit,
@@ -527,6 +537,7 @@ private fun CreateRoomTab(
     var isPublic by rememberSaveable { mutableStateOf(true) }
     var intervalSec by rememberSaveable { mutableIntStateOf(2) }
     var roomMode by rememberSaveable { mutableStateOf(RoomMode.NORMAL) }
+    var activityType by rememberSaveable { mutableStateOf(ActivityType.RUNNING) }
     var goalType by rememberSaveable { mutableStateOf(GoalType.NONE) }
     var goalValueText by rememberSaveable { mutableStateOf("") }
     var validationError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -582,6 +593,33 @@ private fun CreateRoomTab(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Выбор типа активности (Бег / Ходьба / Вело)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Тип активности",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
+                    SegmentedPillRow(
+                        options = listOf(
+                            ActivityType.RUNNING to "Бег",
+                            ActivityType.WALKING to "Ходьба",
+                            ActivityType.CYCLING to "Вело"
+                        ),
+                        selected = activityType,
+                        onSelect = { activityType = it }
+                    )
+                    Text(
+                        text = when (activityType) {
+                            ActivityType.RUNNING -> "Бег — темп в мин/км, шагомер и беговые калории"
+                            ActivityType.WALKING -> "Ходьба — мягкий лимит скорости, шагомер и калории ходьбы"
+                            ActivityType.CYCLING -> "Вело — скорость в км/ч, высокий лимит скорости без шагомера"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
 
                 // Выбор режима комнаты (Обычный / Марафон)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -752,6 +790,7 @@ private fun CreateRoomTab(
                             isPublic,
                             intervalSec,
                             roomMode,
+                            activityType,
                             goalType,
                             computedGoalValue
                         )
@@ -814,16 +853,24 @@ private fun JoinByCodeTab(
                     color = TextPrimary
                 )
                 Text(
-                    text = "Введите код вида PRV-XXXXXX или PUB-XXXXXX, чтобы посмотреть информацию или сразу войти.",
+                    text = "Введите код вида PRV-XXXXXXXX (8 символов) или PUB-XXXXXX (6 символов), чтобы посмотреть информацию или сразу войти.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
 
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it.uppercase() },
+                    onValueChange = { raw ->
+                        val normalized = raw.uppercase()
+                        code = normalized
+                        if (uiState.previewRoom != null || uiState.previewQueryCode != null) {
+                            if (!normalized.trim().equals(uiState.previewQueryCode, ignoreCase = true)) {
+                                actions.onClearRoomPreview()
+                            }
+                        }
+                    },
                     label = { Text("Код комнаты") },
-                    placeholder = { Text("PRV-7A9B2C или PUB-4F12E0") },
+                    placeholder = { Text("PRV-7A9B2C4D или PUB-4F12E0") },
                     singleLine = true,
                     colors = syncTextFieldColors(),
                     shape = RoundedCornerShape(12.dp),
@@ -850,7 +897,7 @@ private fun JoinByCodeTab(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Info),
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .height(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Search,
@@ -873,7 +920,7 @@ private fun JoinByCodeTab(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp)
+                            .height(48.dp)
                     ) {
                         Text("Войти", fontWeight = FontWeight.Bold)
                     }
@@ -881,8 +928,13 @@ private fun JoinByCodeTab(
             }
         }
 
-        // Карточка превью найденной комнаты
-        val preview = uiState.previewRoom
+        // Карточка превью найденной комнаты (показываем только если совпадает с текущим вводом — M3)
+        val normalizedInput = code.trim()
+        val preview = uiState.previewRoom?.takeIf { found ->
+            normalizedInput.isNotEmpty() &&
+                uiState.previewQueryCode.equals(normalizedInput, ignoreCase = true) &&
+                found.inviteCode.equals(normalizedInput, ignoreCase = true)
+        }
         if (preview != null) {
             val (statusText, statusColor) = roomStatusLabel(preview.status)
             Surface(
@@ -927,6 +979,11 @@ private fun JoinByCodeTab(
                             color = Info,
                             backgroundColor = InfoSoft
                         )
+                        StatusPill(
+                            text = preview.activityType.labelRu,
+                            color = Accent,
+                            backgroundColor = AccentSoft
+                        )
                         if (preview.roomMode == RoomMode.MARATHON) {
                             StatusPill(
                                 text = "Марафон",
@@ -967,9 +1024,17 @@ private fun JoinByCodeTab(
                         color = TextSecondary
                     )
 
+                    val canJoinPreview = !preview.entryClosed &&
+                        preview.status != RoomStatus.FINISHED &&
+                        !uiState.isLoading &&
+                        preview.inviteCode.equals(normalizedInput, ignoreCase = true)
                     Button(
-                        onClick = { actions.onJoinRoom(preview.inviteCode) },
-                        enabled = !preview.entryClosed && !uiState.isLoading,
+                        onClick = {
+                            if (preview.inviteCode.equals(code.trim(), ignoreCase = true)) {
+                                actions.onJoinRoom(preview.inviteCode)
+                            }
+                        },
+                        enabled = canJoinPreview,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Accent,
@@ -977,10 +1042,14 @@ private fun JoinByCodeTab(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(48.dp)
                     ) {
                         Text(
-                            text = if (preview.entryClosed) "Вход закрыт владельцем" else "Войти в комнату",
+                            text = when {
+                                preview.status == RoomStatus.FINISHED -> "Тренировка уже завершена"
+                                preview.entryClosed -> "Вход закрыт владельцем"
+                                else -> "Войти в комнату"
+                            },
                             fontWeight = FontWeight.Bold
                         )
                     }

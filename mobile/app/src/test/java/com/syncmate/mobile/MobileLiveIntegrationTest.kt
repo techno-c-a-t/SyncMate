@@ -442,48 +442,69 @@ class MobileLiveIntegrationTest {
             ws2.disconnect()
 
             // ================================================================
-            // 6. Moderation: kickUser, setEntryClosed, banUser, unbanUser + leaveRoom cleanup
+            // 6. S1: Finished room blocks re-entry (409); Moderation on active room
             // ================================================================
-            val afterKick = api1.kickUser(room.id, session2.userId)
+            val afterLeaveFinished2 = api2.leaveRoom(room.id)
+            assertFalse("user2 should not be participant after leaving finished room", afterLeaveFinished2.hasParticipant(session2.userId))
+            try {
+                api2.joinRoom(room.inviteCode)
+                fail("Expected ApiException(409) when re-joining a FINISHED room")
+            } catch (ex: ApiException) {
+                assertEquals("Expected HTTP 409 for FINISHED room, got ${ex.statusCode}", 409, ex.statusCode)
+            }
+            val afterLeaveFinished1 = api1.leaveRoom(room.id)
+            assertFalse("user1 should not be participant after leaving finished room", afterLeaveFinished1.hasParticipant(session1.userId))
+            createdRoomId = null
+
+            val modRoom = api1.createRoom(
+                title = "Mod Room $uniqueSuffix",
+                goal = "Moderation test",
+                isPublic = false,
+                broadcastIntervalSec = 2
+            )
+            createdRoomId = modRoom.id
+            api2.joinRoom(modRoom.inviteCode)
+
+            val afterKick = api1.kickUser(modRoom.id, session2.userId)
             assertFalse("user2 should be kicked from participants", afterKick.hasParticipant(session2.userId))
             assertTrue("user2 should appear in recentlyLeftUsers", afterKick.recentlyLeftUsers.any { it.id == session2.userId })
 
-            val afterEntryClosed = api1.setEntryClosed(room.id, true)
+            val afterEntryClosed = api1.setEntryClosed(modRoom.id, true)
             assertTrue("entryClosed should be true", afterEntryClosed.entryClosed)
             try {
-                api2.joinRoom(room.inviteCode)
+                api2.joinRoom(modRoom.inviteCode)
                 fail("Expected ApiException when joining a room with entryClosed=true")
             } catch (ex: ApiException) {
                 assertEquals("Expected HTTP 409 when room entry is closed, got ${ex.statusCode}", 409, ex.statusCode)
             }
 
-            val afterEntryReopened = api1.setEntryClosed(room.id, false)
+            val afterEntryReopened = api1.setEntryClosed(modRoom.id, false)
             assertFalse("entryClosed should be false", afterEntryReopened.entryClosed)
 
-            val rejoinedAfterKick = api2.joinRoom(room.inviteCode)
+            val rejoinedAfterKick = api2.joinRoom(modRoom.inviteCode)
             assertTrue("user2 should be able to rejoin after entry reopened", rejoinedAfterKick.hasParticipant(session2.userId))
 
-            val afterBan = api1.banUser(room.id, session2.userId)
+            val afterBan = api1.banUser(modRoom.id, session2.userId)
             assertFalse("user2 should be removed from participants on ban", afterBan.hasParticipant(session2.userId))
             assertTrue("user2 should be in bannedUsers", afterBan.bannedUsers.any { it.id == session2.userId })
 
             try {
-                api2.joinRoom(room.inviteCode)
+                api2.joinRoom(modRoom.inviteCode)
                 fail("Expected ApiException(403) when banned user tries to join")
             } catch (ex: ApiException) {
                 assertEquals("Expected HTTP 403 for banned user, got ${ex.statusCode}", 403, ex.statusCode)
             }
 
-            val afterUnban = api1.unbanUser(room.id, session2.userId)
+            val afterUnban = api1.unbanUser(modRoom.id, session2.userId)
             assertTrue("user2 should no longer be in bannedUsers", afterUnban.bannedUsers.none { it.id == session2.userId })
 
-            val rejoinedAfterUnban = api2.joinRoom(room.inviteCode)
+            val rejoinedAfterUnban = api2.joinRoom(modRoom.inviteCode)
             assertTrue("user2 should rejoin after unban", rejoinedAfterUnban.hasParticipant(session2.userId))
 
             // Cleanup via leaveRoom
-            val afterLeave2 = api2.leaveRoom(room.id)
+            val afterLeave2 = api2.leaveRoom(modRoom.id)
             assertFalse("user2 should not be participant after leaveRoom", afterLeave2.hasParticipant(session2.userId))
-            val afterLeave1 = api1.leaveRoom(room.id)
+            val afterLeave1 = api1.leaveRoom(modRoom.id)
             assertFalse("user1 should not be participant after leaveRoom", afterLeave1.hasParticipant(session1.userId))
             createdRoomId = null
 

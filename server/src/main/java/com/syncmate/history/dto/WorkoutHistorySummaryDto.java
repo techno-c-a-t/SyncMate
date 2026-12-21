@@ -8,6 +8,7 @@ public record WorkoutHistorySummaryDto(
         String inviteCode,
         String roomStatus,
         String roomMode,
+        String activityType,
         String goalType,
         Double goalValue,
         Instant startedAt,

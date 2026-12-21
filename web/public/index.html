@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261219e">
+  <link rel="stylesheet" href="/styles.css?v=20261221c">
 </head>
 <body>
   <div id="toast-region" class="toast-stack" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -176,7 +176,10 @@
       <nav class="sidebar-nav" aria-label="Разделы">
         <button type="button" class="nav-item is-active" data-section="rooms">
           <span>Комнаты</span>
-          <span id="nav-badge-rooms" class="nav-dot" hidden></span>
+          <span class="nav-badges">
+            <span id="nav-badge-rooms" class="nav-dot" hidden aria-label="Активная комната"></span>
+            <span id="nav-badge-invites" class="nav-count" hidden>0</span>
+          </span>
         </button>
         <button type="button" class="nav-item" data-section="history">
           <span>История</span>
@@ -222,10 +225,23 @@
             <button type="button" id="drawer-close" class="btn btn--ghost btn--sm" aria-label="Закрыть меню" autofocus>Закрыть</button>
           </div>
           <ul class="drawer-list">
-            <li><button type="button" class="nav-item is-active" data-section="rooms">Комнаты</button></li>
-            <li><button type="button" class="nav-item" data-section="history">История</button></li>
-            <li><button type="button" class="nav-item" data-section="friends">Друзья</button></li>
-            <li><button type="button" class="nav-item" data-section="profile">Профиль и загрузки</button></li>
+            <li>
+              <button type="button" class="nav-item is-active" data-section="rooms">
+                <span>Комнаты</span>
+                <span class="nav-badges">
+                  <span id="drawer-badge-rooms" class="nav-dot" hidden></span>
+                  <span id="drawer-badge-invites" class="nav-count" hidden>0</span>
+                </span>
+              </button>
+            </li>
+            <li><button type="button" class="nav-item" data-section="history"><span>История</span></button></li>
+            <li>
+              <button type="button" class="nav-item" data-section="friends">
+                <span>Друзья</span>
+                <span id="drawer-badge-friends" class="nav-count" hidden>0</span>
+              </button>
+            </li>
+            <li><button type="button" class="nav-item" data-section="profile"><span>Профиль и загрузки</span></button></li>
           </ul>
           <div class="sidebar-downloads">
             <p class="eyebrow">Скачать клиенты</p>
@@ -320,11 +336,55 @@
             <div class="room-hero-top">
               <div class="room-title-wrap">
                 <h2 id="room-title" class="room-title">Комната</h2>
+                <div class="badge-row room-status-strip">
+                  <span id="room-status-badge" class="badge badge-warning">Ожидание</span>
+                  <span id="room-activity-badge" class="badge badge-accent">Бег</span>
+                  <span id="room-stopwatch-badge" class="badge badge-accent mono" hidden>Группа 00:00</span>
+                  <span id="room-mode-badge" class="badge badge-purple" hidden>Марафон</span>
+                  <span id="room-goal-badge" class="badge badge-info" hidden></span>
+                  <button type="button" id="copy-invite-btn" class="badge-btn badge-info mono">Код: —</button>
+                  <span id="room-ws-badge" class="badge badge-neutral">WS оффлайн</span>
+                </div>
               </div>
               <div class="room-hero-actions">
                 <button type="button" id="refresh-room-btn" class="btn btn--secondary btn--sm">Обновить</button>
                 <button type="button" id="leave-room-btn" class="btn btn--danger-outline btn--sm">Выйти</button>
               </div>
+            </div>
+          </article>
+
+          <!-- PERSONAL WORKOUT METRICS & CONTROLS (Always above feed; pinned bottom on mobile during workout) -->
+          <article id="personal-workout-panel" class="card personal-panel">
+            <div class="personal-metrics-row" id="personal-metrics-row">
+              <div class="personal-metric">
+                <span class="personal-metric-label">Дистанция</span>
+                <strong id="personal-distance-val" class="personal-metric-val mono">0 м</strong>
+              </div>
+              <div class="personal-metric">
+                <span class="personal-metric-label">Моё время</span>
+                <strong id="personal-time-val" class="personal-metric-val mono">00:00</strong>
+              </div>
+              <div class="personal-metric">
+                <span id="personal-pace-label" class="personal-metric-label">Темп, мин/км</span>
+                <strong id="personal-pace-val" class="personal-metric-val mono">—</strong>
+              </div>
+            </div>
+
+            <div class="personal-status-row">
+              <p id="web-geo-status" class="personal-geo-status">Ожидание старта тренировки — после старта откроется веб-GPS.</p>
+              <span id="web-queue-badge" class="badge badge-warning" hidden></span>
+            </div>
+
+            <div class="personal-actions-dock" id="personal-actions-dock">
+              <div class="personal-actions-primary">
+                <button type="button" id="web-gps-toggle-btn" class="btn btn--primary btn--sm">Старт веб-GPS</button>
+                <div id="web-personal-controls" class="personal-controls-pair" hidden>
+                  <button type="button" id="personal-pause-btn" class="btn btn--secondary btn--sm">Пауза</button>
+                  <button type="button" id="personal-finish-btn" class="btn btn--secondary btn--sm">Мой финиш</button>
+                </div>
+                <button type="button" id="room-ping-btn" class="btn btn--ghost btn--sm">Пинг</button>
+              </div>
+              <p id="personal-marathon-hint" class="muted-text personal-hint" hidden>В режиме марафона личная пауза недоступна.</p>
             </div>
           </article>
 
@@ -334,68 +394,47 @@
             <button type="button" role="tab" class="segmented-btn" data-roomtab="members" aria-selected="false">Участники</button>
           </div>
 
-          <!-- TAB: TRACKS & CONTROLS -->
+          <!-- TAB: TRACKS & OWNER GROUP CONTROLS -->
           <div id="room-tab-tracks" class="room-tabpanel">
-            <div id="telemetry-cards-grid" class="telemetry-grid"></div>
-
-            <article class="card geo-panel">
-              <div class="badge-row room-status-strip">
-                <span id="room-status-badge" class="badge badge-warning">Ожидание</span>
-                <span id="room-ws-badge" class="badge badge-neutral">WS оффлайн</span>
-                <button type="button" id="copy-invite-btn" class="badge-btn badge-info mono">Код: —</button>
-                <span id="room-stopwatch-badge" class="badge badge-accent mono" hidden>⏱ 00:00</span>
-                <span id="room-mode-badge" class="badge badge-purple" hidden>Марафон</span>
-                <span id="room-goal-badge" class="badge badge-info" hidden></span>
-              </div>
-
-              <div class="divider"></div>
-
-              <div class="geo-row">
+            <article id="owner-controls-box" class="card owner-controls" hidden>
+              <div class="card-header card-header--wrap">
                 <div>
-                  <h3 class="section-subtitle">Трекинг и управление</h3>
-                  <p id="web-geo-status" class="muted-text">Ожидание старта тренировки — после старта откроется веб-GPS.</p>
+                  <span class="eyebrow">Управление группой</span>
+                  <h3 class="section-subtitle">Действия владельца комнаты</h3>
                 </div>
-                <div class="geo-actions">
-                  <button type="button" id="web-gps-toggle-btn" class="btn btn--primary btn--sm">Старт веб-GPS</button>
-                  <button type="button" id="room-ping-btn" class="btn btn--secondary btn--sm">Пинг</button>
-                </div>
+                <button type="button" id="owner-entry-btn" class="btn btn--secondary btn--sm">Закрыть вход</button>
               </div>
-
-              <div id="web-personal-controls" class="geo-actions" hidden>
-                <button type="button" id="personal-pause-btn" class="btn btn--secondary btn--sm">Пауза</button>
-                <button type="button" id="personal-finish-btn" class="btn btn--secondary btn--sm">Личный финиш</button>
+              <div class="owner-row">
+                <button type="button" id="owner-start-btn" class="btn btn--primary">Начать тренировку</button>
+                <button type="button" id="owner-finish-btn" class="btn btn--warning">Завершить для всех</button>
               </div>
-
-              <div id="web-beta-controls" class="beta-strip" hidden>
-                <span class="badge badge-purple">Бета-инструменты</span>
-                <button type="button" id="web-mock-toggle-btn" class="btn btn--secondary btn--sm">Симулятор GPS</button>
-                <button type="button" id="web-flash-btn" class="btn btn--danger-outline btn--sm">Вброс флеша</button>
-              </div>
-
-              <div id="owner-controls-box" class="owner-controls" hidden>
-                <div class="divider"></div>
-                <div class="owner-row">
-                  <button type="button" id="owner-start-btn" class="btn btn--primary">Начать тренировку</button>
-                  <button type="button" id="owner-finish-btn" class="btn btn--warning">Завершить тренировку</button>
-                  <button type="button" id="owner-entry-btn" class="btn btn--secondary">Закрыть вход</button>
-                </div>
-                <div class="owner-row">
-                  <span class="muted-text">Интервал тика:</span>
-                  <div class="segmented segmented--compact" id="owner-interval-group">
-                    <button type="button" class="segmented-btn" data-interval="1">1с</button>
-                    <button type="button" class="segmented-btn is-active" data-interval="2">2с</button>
-                    <button type="button" class="segmented-btn" data-interval="5">5с</button>
-                    <button type="button" class="segmented-btn" data-interval="10">10с</button>
-                  </div>
+              <div class="owner-row">
+                <span class="muted-text">Интервал тика:</span>
+                <div class="segmented segmented--compact" id="owner-interval-group">
+                  <button type="button" class="segmented-btn" data-interval="1">1с</button>
+                  <button type="button" class="segmented-btn is-active" data-interval="2">2с</button>
+                  <button type="button" class="segmented-btn" data-interval="5">5с</button>
+                  <button type="button" class="segmented-btn" data-interval="10">10с</button>
                 </div>
               </div>
             </article>
+
+            <div id="web-beta-controls" class="card beta-strip" hidden>
+              <span class="badge badge-purple">Бета-инструменты</span>
+              <div class="geo-actions">
+                <button type="button" id="web-mock-toggle-btn" class="btn btn--secondary btn--sm">Симулятор GPS</button>
+                <button type="button" id="web-flash-btn" class="btn btn--danger-outline btn--sm">Вброс флеша</button>
+              </div>
+            </div>
+
+            <div id="telemetry-cards-grid" class="telemetry-grid"></div>
           </div>
 
           <!-- TAB: CHAT -->
           <div id="room-tab-chat" class="room-tabpanel" hidden>
             <article class="card chat-card">
               <div id="chat-messages-list" class="chat-messages"></div>
+              <div id="chat-failed-list" class="chat-failed-list" hidden></div>
               <form id="chat-send-form" class="chat-form">
                 <label for="chat-input" class="visually-hidden">Сообщение в чат</label>
                 <input type="text" id="chat-input" placeholder="Написать участникам..." maxlength="500" autocomplete="off">
@@ -529,21 +568,25 @@
               <div class="card-header"><h2 class="card-title">Профиль бегуна</h2></div>
               <form id="profile-form" novalidate>
                 <div class="field">
-                  <label for="prof-display-name">Отображаемое имя</label>
-                  <input type="text" id="prof-display-name" maxlength="64">
+                  <label for="prof-display-name">Отображаемое имя (до 60 симв.)</label>
+                  <input type="text" id="prof-display-name" maxlength="60" aria-describedby="prof-display-name-err">
+                  <span id="prof-display-name-err" class="field-error" aria-live="polite"></span>
                 </div>
                 <div class="field">
-                  <label for="prof-bio">О себе</label>
-                  <input type="text" id="prof-bio" maxlength="160">
+                  <label for="prof-bio">О себе (до 500 симв.)</label>
+                  <input type="text" id="prof-bio" maxlength="500" aria-describedby="prof-bio-err">
+                  <span id="prof-bio-err" class="field-error" aria-live="polite"></span>
                 </div>
                 <div class="two-cols">
                   <div class="field">
-                    <label for="prof-activity">Активность</label>
-                    <input type="text" id="prof-activity" value="Бег" maxlength="32">
+                    <label for="prof-activity">Активность (до 40 симв.)</label>
+                    <input type="text" id="prof-activity" value="Бег" maxlength="40" aria-describedby="prof-activity-err">
+                    <span id="prof-activity-err" class="field-error" aria-live="polite"></span>
                   </div>
                   <div class="field">
-                    <label for="prof-weight">Вес (кг) — для калорий</label>
-                    <input type="number" id="prof-weight" min="25" max="300" step="0.5" value="70">
+                    <label for="prof-weight">Вес (25–250 кг) — для калорий</label>
+                    <input type="number" id="prof-weight" min="25" max="250" step="0.5" value="70" required aria-describedby="prof-weight-err">
+                    <span id="prof-weight-err" class="field-error" aria-live="polite"></span>
                   </div>
                 </div>
                 <div class="field">
@@ -557,7 +600,8 @@
                     <option value="#EC4899">Розовый (#EC4899)</option>
                   </select>
                 </div>
-                <button type="submit" class="btn btn--primary btn--full">Сохранить профиль</button>
+                <div id="profile-submit-error" class="alert alert--danger" role="alert" hidden></div>
+                <button type="submit" id="profile-submit-btn" class="btn btn--primary btn--full">Сохранить профиль</button>
               </form>
             </article>
 
@@ -614,7 +658,16 @@
       </div>
       <div class="field">
         <label for="new-room-title">Название комнаты</label>
-        <input type="text" id="new-room-title" required maxlength="80" placeholder="Утренняя пробежка 5 км">
+        <input type="text" id="new-room-title" required maxlength="80" placeholder="Утренняя пробежка 5 км" aria-describedby="new-room-title-err">
+        <span id="new-room-title-err" class="field-error" aria-live="polite"></span>
+      </div>
+      <div class="field">
+        <label for="new-room-activity">Тип активности</label>
+        <select id="new-room-activity">
+          <option value="RUNNING" selected>Бег (темп, шагомер)</option>
+          <option value="WALKING">Ходьба (мягкий лимит, шагомер)</option>
+          <option value="CYCLING">Вело (скорость км/ч, без шагомера)</option>
+        </select>
       </div>
       <div class="two-cols">
         <div class="field">
@@ -645,8 +698,9 @@
           </select>
         </div>
         <div class="field">
-          <label for="new-room-goal-val">Значение цели</label>
-          <input type="number" id="new-room-goal-val" min="1" step="1" placeholder="5000">
+          <label id="new-room-goal-val-label" for="new-room-goal-val">Значение цели</label>
+          <input type="number" id="new-room-goal-val" min="1" step="1" placeholder="Не требуется" disabled aria-describedby="new-room-goal-val-err">
+          <span id="new-room-goal-val-err" class="field-error" aria-live="polite"></span>
         </div>
       </div>
       <div class="field">
@@ -657,25 +711,27 @@
         <span>Открытая комната (видна всем в поиске)</span>
         <input type="checkbox" id="new-room-public" checked>
       </label>
+      <div id="create-room-submit-err" class="alert alert--danger" role="alert" hidden></div>
       <div class="modal-actions">
         <button type="button" id="cancel-create-room-btn" class="btn btn--secondary">Отмена</button>
-        <button type="submit" class="btn btn--primary">Создать</button>
+        <button type="submit" id="create-room-submit-btn" class="btn btn--primary">Создать</button>
       </div>
     </form>
   </dialog>
 
-  <!-- MODAL: ROOM PREVIEW / INVITE FRIEND -->
+  <!-- MODAL: ROOM PREVIEW / INVITE FRIEND / CONFIRM -->
   <dialog id="info-dialog" class="modal-dialog" closedby="any" aria-labelledby="info-dialog-title">
     <div class="modal-card">
       <div class="modal-head">
         <h2 id="info-dialog-title" class="card-title">Информация</h2>
         <button type="button" id="close-info-dialog-btn" class="btn btn--ghost btn--sm" aria-label="Закрыть окно">✕</button>
       </div>
+      <div id="info-dialog-feedback" class="alert" role="status" hidden></div>
       <div id="info-dialog-body" class="stack-list"></div>
       <div id="info-dialog-actions" class="modal-actions"></div>
     </div>
   </dialog>
 
-  <script type="module" src="/js/app.js?v=20261219e"></script>
+  <script type="module" src="/js/app.js?v=20261221d"></script>
 </body>
 </html>

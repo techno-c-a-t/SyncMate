@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.syncmate.mobile.geo.LocationTracker
 import com.syncmate.mobile.geo.StepCounterTracker
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.GeoMode
 import com.syncmate.mobile.model.UserSession
 import com.syncmate.mobile.network.ApiException
@@ -32,6 +33,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
+import com.syncmate.telemetry.proto.TelemetryAckProto
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -43,6 +46,8 @@ import kotlin.math.sqrt
 data class DaemonState(
     val running: Boolean = false,
     val paused: Boolean = false,
+    val finishPendingUpload: Boolean = false,
+    val sensorInitFailed: Boolean = false,
     val roomId: Long? = null,
     val geoMode: GeoMode = GeoMode.MOCK_SIMULATOR,
     val schemaVersion: Int = 2,
@@ -50,6 +55,7 @@ data class DaemonState(
     val localSteps: Int = 0,
     val distanceMeters: Double = 0.0,
     val gpsStatusText: String = "Отключён",
+    val offlinePoints: Int = 0,
     val lastLat: Double = LocationTracker.BASE_LAT,
     val lastLon: Double = LocationTracker.BASE_LON
 )
@@ -89,10 +95,16 @@ object WorkoutDaemonBridge {
     var onSessionChanged: ((UserSession?) -> Unit)? = null
 
     @Volatile
-    var batchSender: ((roomId: Long, schemaVersion: Int, points: List<TelemetryPointProto>) -> Boolean)? = null
+    var onBatchAck: ((Long, TelemetryAckProto) -> Unit)? = null
 
     @Volatile
-    var onPersonalFinishedFromServer: ((roomId: Long, finishReason: String) -> Unit)? = null
+    var onOutboxDrainedForFinish: ((Long) -> Unit)? = null
+
+    @Volatile
+    internal var flushBeforeAction: (suspend (Long) -> Boolean)? = null
+
+    @Volatile
+    internal var freezeForFinish: ((Long) -> Unit)? = null
 
     @Volatile
     internal var serverDistanceMeters: Double = 0.0
@@ -223,10 +235,7 @@ object WorkoutDaemonBridge {
         serverDistanceMeters = 0.0
     }
 
-    fun dispatchBatch(roomId: Long, schemaVersion: Int, points: List<TelemetryPointProto>): Boolean {
-        val sender = batchSender ?: return false
-        return runCatching { sender.invoke(roomId, schemaVersion, points) }.getOrDefault(false)
-    }
+
 }
 
 /**
@@ -245,7 +254,7 @@ class WorkoutTrackingService : Service() {
     private lateinit var locationTracker: LocationTracker
 
     private val bufferLock = Any()
-    private val pointBuffer = ArrayList<TelemetryPointProto>(32)
+    @Volatile private var outbox = GpsOutbox()
 
     private var flushJob: Job? = null
     private var fallbackApi: SyncMateApi? = null
@@ -257,6 +266,9 @@ class WorkoutTrackingService : Service() {
     private var activeGeoMode: GeoMode = GeoMode.MOCK_SIMULATOR
 
     @Volatile
+    private var activeActivityType: ActivityType = ActivityType.RUNNING
+
+    @Volatile
     private var activeSchemaVersion: Int = 2
 
     @Volatile
@@ -266,15 +278,22 @@ class WorkoutTrackingService : Service() {
     private var isPaused: Boolean = false
 
     @Volatile
+    private var isFinishPendingUpload: Boolean = false
+
+    @Volatile
     private var isRunning: Boolean = false
 
     @Volatile
     private var stopStatusOverride: String? = null
 
+    @Volatile
+    private var stopSensorInitFailed: Boolean = false
+
     // Guarded by bufferLock
     private var localDistanceMeters: Double = 0.0
     private var lastPointLat: Double? = null
     private var lastPointLon: Double? = null
+    private var lastPointTimeMs: Long = 0
     private var lastFlushedSteps: Int = 0
 
     override fun onCreate() {
@@ -302,6 +321,7 @@ class WorkoutTrackingService : Service() {
             ACTION_START -> handleStart(intent, startedForeground)
             ACTION_PAUSE -> handlePause()
             ACTION_RESUME -> handleResume()
+            ACTION_FREEZE_FOR_FINISH -> handleFreezeForFinish()
             ACTION_UPDATE_CONFIG -> handleUpdateConfig(intent)
             ACTION_STOP -> handleStop()
             else -> {
@@ -333,6 +353,7 @@ class WorkoutTrackingService : Service() {
         val geoMode = runCatching {
             GeoMode.valueOf(intent.getStringExtra(EXTRA_GEO_MODE) ?: GeoMode.MOCK_SIMULATOR.name)
         }.getOrDefault(GeoMode.MOCK_SIMULATOR)
+        val activityType = ActivityType.fromRaw(intent.getStringExtra(EXTRA_ACTIVITY_TYPE))
         val schemaVersion = if (intent.getIntExtra(EXTRA_SCHEMA_VERSION, 2) <= 1) 1 else 2
         val intervalSec = SyncMateApi.normalizeBroadcastInterval(
             intent.getIntExtra(EXTRA_BROADCAST_INTERVAL_SEC, 2)
@@ -340,18 +361,28 @@ class WorkoutTrackingService : Service() {
 
         configureFallbackApi(intent)
 
+        WorkoutDaemonBridge.flushBeforeAction = ::flushPending
+        WorkoutDaemonBridge.freezeForFinish = { targetRoomId ->
+            if (isRunning && activeRoomId == targetRoomId) {
+                handleFreezeForFinish()
+            }
+        }
         val isFreshSession = !isRunning || activeRoomId != roomId
         activeRoomId = roomId
         activeGeoMode = geoMode
+        activeActivityType = activityType
         activeSchemaVersion = schemaVersion
+        locationTracker.setActivityType(activityType)
         activeBroadcastIntervalSec = intervalSec
         isPaused = false
+        isFinishPendingUpload = false
         isRunning = true
         stopStatusOverride = null
+        stopSensorInitFailed = false
 
         val currentLocalDist = synchronized(bufferLock) {
             if (isFreshSession) {
-                pointBuffer.clear()
+                outbox = GpsOutbox()
                 localDistanceMeters = 0.0
                 lastPointLat = null
                 lastPointLon = null
@@ -369,7 +400,10 @@ class WorkoutTrackingService : Service() {
 
         val started = startSensors(resetSteps = isFreshSession)
         if (!started) {
-            handleStop(statusOverride = WorkoutDaemonBridge.state.value.gpsStatusText)
+            handleStop(
+                statusOverride = WorkoutDaemonBridge.state.value.gpsStatusText,
+                sensorInitFailed = true
+            )
             return
         }
 
@@ -379,10 +413,13 @@ class WorkoutTrackingService : Service() {
             prev.copy(
                 running = true,
                 paused = false,
+                finishPendingUpload = false,
+                sensorInitFailed = false,
                 roomId = roomId,
                 geoMode = geoMode,
                 schemaVersion = schemaVersion,
                 broadcastIntervalSec = intervalSec,
+                offlinePoints = if (isFreshSession) 0 else prev.offlinePoints,
                 localSteps = if (isFreshSession) 0 else prev.localSteps,
                 distanceMeters = if (isFreshSession) 0.0 else maxOf(currentLocalDist, WorkoutDaemonBridge.serverDistanceMeters)
             )
@@ -391,7 +428,7 @@ class WorkoutTrackingService : Service() {
     }
 
     private fun handlePause() {
-        if (!isRunning || isPaused) return
+        if (!isRunning || isPaused || isFinishPendingUpload) return
         isPaused = true
 
         flushJob?.cancel()
@@ -400,12 +437,16 @@ class WorkoutTrackingService : Service() {
         // Completely unsubscribe GPS (removeUpdates) and step counter to save battery while paused
         locationTracker.stop()
         stepCounterTracker.stop()
-        clearBuffer()
+        synchronized(bufferLock) {
+            lastPointLat = null
+            lastPointLon = null
+        }
 
         WorkoutDaemonBridge.updateState {
             it.copy(
                 running = true,
                 paused = true,
+                sensorInitFailed = false,
                 gpsStatusText = "Пауза (GPS отключён)"
             )
         }
@@ -413,14 +454,14 @@ class WorkoutTrackingService : Service() {
     }
 
     private fun handleResume() {
-        if (!isRunning || !isPaused) return
+        if (!isRunning || !isPaused || isFinishPendingUpload) return
         isPaused = false
 
         val started = startSensors(resetSteps = false)
         if (!started) {
             isPaused = true
             WorkoutDaemonBridge.updateState {
-                it.copy(paused = true)
+                it.copy(paused = true, sensorInitFailed = true)
             }
             updateNotification()
             return
@@ -431,8 +472,39 @@ class WorkoutTrackingService : Service() {
         WorkoutDaemonBridge.updateState {
             it.copy(
                 running = true,
-                paused = false
+                paused = false,
+                sensorInitFailed = false
             )
+        }
+        updateNotification()
+    }
+
+    private fun handleFreezeForFinish() {
+        if (!isRunning) return
+        isFinishPendingUpload = true
+        isPaused = false
+
+        // Freeze GPS & step sensors immediately at finish press while keeping outbox & flush loop alive
+        locationTracker.stop()
+        stepCounterTracker.stop()
+
+        val queued = outbox.size
+        WorkoutDaemonBridge.updateState {
+            it.copy(
+                running = true,
+                paused = false,
+                finishPendingUpload = true,
+                sensorInitFailed = false,
+                offlinePoints = queued,
+                gpsStatusText = if (queued > 0) {
+                    "Финиш ожидает отправки · в очереди $queued"
+                } else {
+                    "Завершение тренировки..."
+                }
+            )
+        }
+        if (flushJob?.isActive != true) {
+            startBatchFlushLoop()
         }
         updateNotification()
     }
@@ -446,6 +518,10 @@ class WorkoutTrackingService : Service() {
             activeGeoMode = runCatching {
                 GeoMode.valueOf(intent.getStringExtra(EXTRA_GEO_MODE) ?: activeGeoMode.name)
             }.getOrDefault(activeGeoMode)
+        }
+        if (intent.hasExtra(EXTRA_ACTIVITY_TYPE)) {
+            activeActivityType = ActivityType.fromRaw(intent.getStringExtra(EXTRA_ACTIVITY_TYPE))
+            locationTracker.setActivityType(activeActivityType)
         }
         if (intent.hasExtra(EXTRA_SCHEMA_VERSION)) {
             activeSchemaVersion = if (intent.getIntExtra(EXTRA_SCHEMA_VERSION, activeSchemaVersion) <= 1) 1 else 2
@@ -463,7 +539,7 @@ class WorkoutTrackingService : Service() {
         }
         configureFallbackApi(intent)
 
-        if (!isPaused) {
+        if (!isPaused && !isFinishPendingUpload) {
             if (previousMode != activeGeoMode) {
                 startSensors(resetSteps = false)
             } else if (activeGeoMode == GeoMode.REAL_GPS &&
@@ -490,10 +566,12 @@ class WorkoutTrackingService : Service() {
         updateNotification()
     }
 
-    private fun handleStop(statusOverride: String = "Отключён") {
+    private fun handleStop(statusOverride: String = "Отключён", sensorInitFailed: Boolean = false) {
         stopStatusOverride = statusOverride
+        stopSensorInitFailed = sensorInitFailed
         isRunning = false
         isPaused = false
+        isFinishPendingUpload = false
         flushJob?.cancel()
         flushJob = null
 
@@ -501,19 +579,23 @@ class WorkoutTrackingService : Service() {
         locationTracker.stop()
         stepCounterTracker.stop()
         synchronized(bufferLock) {
-            pointBuffer.clear()
+            outbox = GpsOutbox()
             localDistanceMeters = 0.0
             lastPointLat = null
             lastPointLon = null
             lastFlushedSteps = 0
         }
 
+        WorkoutDaemonBridge.flushBeforeAction = null
+        WorkoutDaemonBridge.freezeForFinish = null
         activeRoomId = null
 
         WorkoutDaemonBridge.updateState {
             DaemonState(
                 running = false,
                 paused = false,
+                finishPendingUpload = false,
+                sensorInitFailed = sensorInitFailed,
                 roomId = null,
                 geoMode = activeGeoMode,
                 schemaVersion = activeSchemaVersion,
@@ -534,7 +616,7 @@ class WorkoutTrackingService : Service() {
     }
 
     private fun startSensors(resetSteps: Boolean): Boolean {
-        if (activeGeoMode == GeoMode.REAL_GPS) {
+        if (activeGeoMode == GeoMode.REAL_GPS && activeActivityType.usesSteps) {
             stepCounterTracker.start(resetCount = resetSteps) { steps ->
                 WorkoutDaemonBridge.updateState { it.copy(localSteps = steps) }
             }
@@ -550,7 +632,9 @@ class WorkoutTrackingService : Service() {
                 WorkoutDaemonBridge.updateState { it.copy(gpsStatusText = status) }
             },
             stepCountProvider = {
-                if (activeGeoMode == GeoMode.REAL_GPS) {
+                if (!activeActivityType.usesSteps) {
+                    null
+                } else if (activeGeoMode == GeoMode.REAL_GPS) {
                     if (stepCounterTracker.isActive()) stepCounterTracker.getTotalSteps() else null
                 } else {
                     locationTracker.getLastSteps()
@@ -560,21 +644,23 @@ class WorkoutTrackingService : Service() {
     }
 
     private fun onPointCollected(point: TelemetryPointProto) {
+        if (!isRunning || isPaused || isFinishPendingUpload) return
         val currentLocalDist = synchronized(bufferLock) {
             val prevLat = lastPointLat
             val prevLon = lastPointLon
             if (prevLat != null && prevLon != null) {
                 val delta = haversineMeters(prevLat, prevLon, point.lat, point.lon)
-                if (delta.isFinite() && delta in 0.0..150.0) {
+                val elapsed = (point.timestampMs - lastPointTimeMs) / 1000.0
+                val maxPlausible = minOf(activeActivityType.maxSingleJumpMeters, activeActivityType.maxSpeedMps * elapsed)
+                if (elapsed > 0 && delta.isFinite() && delta in 0.0..maxPlausible) {
                     localDistanceMeters += delta
                 }
             }
+            lastPointTimeMs = point.timestampMs
             lastPointLat = point.lat
             lastPointLon = point.lon
-            if (pointBuffer.size >= MAX_BUFFERED_POINTS) {
-                pointBuffer.removeAt(0)
-            }
-            pointBuffer.add(point)
+            outbox.add(point)
+            if (point.hasSteps()) lastFlushedSteps = maxOf(lastFlushedSteps, point.steps)
             localDistanceMeters
         }
 
@@ -583,6 +669,7 @@ class WorkoutTrackingService : Service() {
 
         WorkoutDaemonBridge.updateState {
             it.copy(
+                offlinePoints = if (it.offlinePoints > 0) outbox.size else 0,
                 localSteps = maxOf(it.localSteps, currentSteps),
                 distanceMeters = effectiveDist,
                 lastLat = point.lat,
@@ -598,23 +685,17 @@ class WorkoutTrackingService : Service() {
     private fun startBatchFlushLoop() {
         flushJob?.cancel()
         flushJob = serviceScope.launch {
-            while (isActive && isRunning && !isPaused) {
+            while (isActive && isRunning && (!isPaused || isFinishPendingUpload)) {
                 val intervalMs = (activeBroadcastIntervalSec.coerceAtLeast(1) * 1000L)
                 delay(intervalMs)
-                if (!isRunning || isPaused) break
+                if (!isRunning || (isPaused && !isFinishPendingUpload)) break
 
-                if (activeGeoMode == GeoMode.REAL_GPS && stepCounterTracker.isActive()) {
+                if (!isFinishPendingUpload && activeGeoMode == GeoMode.REAL_GPS && stepCounterTracker.isActive()) {
                     stepCounterTracker.flush()
                 }
 
-                val batch = drainBuffer().toMutableList()
-                val roomId = activeRoomId
-                if (batch.isNotEmpty()) {
-                    val maxStepsInBatch = batch.maxOfOrNull { if (it.hasSteps()) it.steps else 0 } ?: 0
-                    synchronized(bufferLock) {
-                        lastFlushedSteps = maxOf(lastFlushedSteps, maxStepsInBatch)
-                    }
-                } else if (activeGeoMode == GeoMode.REAL_GPS && stepCounterTracker.isActive()) {
+                val roomId = activeRoomId ?: break
+                if (!isFinishPendingUpload && outbox.size == 0 && activeGeoMode == GeoMode.REAL_GPS && stepCounterTracker.isActive()) {
                     val currentSteps = stepCounterTracker.getTotalSteps()
                     val shouldFlushSteps = synchronized(bufferLock) { currentSteps > lastFlushedSteps }
                     if (shouldFlushSteps) {
@@ -624,7 +705,7 @@ class WorkoutTrackingService : Service() {
                             if (lat != null && lon != null) lat to lon else null
                         } ?: locationTracker.getLastKnownRealCoordinate()
                         if (coord != null) {
-                            batch.add(
+                            outbox.add(
                                 locationTracker.createStationaryStepPoint(
                                     lat = coord.first,
                                     lon = coord.second,
@@ -638,68 +719,62 @@ class WorkoutTrackingService : Service() {
                         }
                     }
                 }
-                if (batch.isNotEmpty() && roomId != null) {
-                    sendBatchWithFallback(roomId, activeSchemaVersion, batch)
+                val flushed = flushPending(roomId)
+                if (!isRunning || (isPaused && !isFinishPendingUpload)) break
+                if (flushed && isFinishPendingUpload && outbox.size == 0) {
+                    WorkoutDaemonBridge.onOutboxDrainedForFinish?.invoke(roomId)
                 }
-                if (!isRunning || isPaused) break
                 updateNotification()
             }
         }
     }
 
-    private suspend fun sendBatchWithFallback(
-        roomId: Long,
-        schemaVersion: Int,
-        batch: List<TelemetryPointProto>
-    ) {
-        // Primary path: ViewModel's live WebSocket connection
-        val sentViaWs = WorkoutDaemonBridge.dispatchBatch(roomId, schemaVersion, batch)
-        if (sentViaWs) return
-
-        // Background fallback: when UI/ViewModel is closed, send Protobuf batch via HTTP POST
-        val api = WorkoutDaemonBridge.sharedApi ?: fallbackApi ?: return
+    // WebSocket.send only queues bytes. Use the existing Protobuf HTTP endpoint
+    // for a correlated ACK, even when the live snapshot socket is open.
+    private suspend fun flushPending(roomId: Long): Boolean {
+        val queue = outbox
+        if (!isRunning || activeRoomId != roomId || queue.size == 0) return true
+        val api = WorkoutDaemonBridge.sharedApi ?: fallbackApi ?: return false
+        val version = activeSchemaVersion
         try {
-            val ack = withContext(Dispatchers.IO) {
-                api.ingestTelemetryBatchProto(roomId, schemaVersion, batch)
+            queue.flush { batch ->
+                check(queue === outbox && (!isPaused || isFinishPendingUpload))
+                val ack = withContext(Dispatchers.IO) {
+                    api.ingestTelemetryBatchProto(roomId, version, batch.points, batch.id)
+                }
+                check(queue === outbox)
+                if (ack.totalDistanceMeters > 0.0) WorkoutDaemonBridge.updateServerDistance(ack.totalDistanceMeters)
+                WorkoutDaemonBridge.onBatchAck?.invoke(roomId, ack)
+                if (ack.personalFinished) handleStop(statusOverride = "Личный финиш")
+                ack
             }
-            if (ack.totalDistanceMeters > 0.0) {
-                WorkoutDaemonBridge.updateServerDistance(ack.totalDistanceMeters)
-            }
-            if (ack.personalFinished) {
-                val reason = ack.finishReason
-                WorkoutDaemonBridge.onPersonalFinishedFromServer?.invoke(roomId, reason)
-                handleStop(statusOverride = "Личный финиш")
-            }
-        } catch (e: ApiException) {
-            when (e.statusCode) {
+            if (queue !== outbox) return false
+            WorkoutDaemonBridge.updateState { it.copy(offlinePoints = 0) }
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (queue !== outbox) return false
+            when ((e as? ApiException)?.statusCode) {
+                400 -> handleStop(statusOverride = "Ошибка формата GPS")
                 401 -> handleStop(statusOverride = "Сессия истекла")
                 403, 404 -> handleStop(statusOverride = "Комната недоступна")
                 409 -> {
-                    if (e.message.contains("пауз", ignoreCase = true)) {
-                        handlePause()
-                    } else {
-                        handleStop(statusOverride = "Тренировка завершена")
-                    }
+                    if (e.message.orEmpty().contains("пауз", ignoreCase = true)) handlePause()
+                    else handleStop(statusOverride = "Тренировка завершена")
+                }
+                else -> WorkoutDaemonBridge.updateState {
+                    it.copy(
+                        offlinePoints = queue.size,
+                        gpsStatusText = if (isFinishPendingUpload) {
+                            "Финиш ожидает отправки · в очереди ${queue.size}"
+                        } else {
+                            it.gpsStatusText
+                        }
+                    )
                 }
             }
-        } catch (_: Exception) {
-            // Transient network error: retry on the next tick
-        }
-    }
-
-    private fun drainBuffer(): List<TelemetryPointProto> = synchronized(bufferLock) {
-        if (pointBuffer.isEmpty()) {
-            emptyList()
-        } else {
-            val copy = ArrayList(pointBuffer)
-            pointBuffer.clear()
-            copy
-        }
-    }
-
-    private fun clearBuffer() {
-        synchronized(bufferLock) {
-            pointBuffer.clear()
+            return false
         }
     }
 
@@ -769,7 +844,16 @@ class WorkoutTrackingService : Service() {
         val distMeters = maxOf(state.distanceMeters, currentLocalDist, WorkoutDaemonBridge.serverDistanceMeters)
         val kmFormatted = String.format(Locale.US, "%.2f", distMeters / 1000.0)
         val steps = state.localSteps
-        val label = if (isPaused) "Пауза" else "Тренировка"
+        val label = when {
+            isFinishPendingUpload -> if (state.offlinePoints > 0) {
+                "Финиш ожидает отправки · ${state.offlinePoints}"
+            } else {
+                "Завершение тренировки"
+            }
+            isPaused -> "Пауза"
+            state.offlinePoints > 0 -> "Нет ответа сервера · в очереди ${state.offlinePoints}"
+            else -> "Тренировка"
+        }
         val text = "SyncMate • $label • $kmFormatted км • Шаги: $steps"
 
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
@@ -834,17 +918,20 @@ class WorkoutTrackingService : Service() {
     override fun onDestroy() {
         isRunning = false
         isPaused = false
+        isFinishPendingUpload = false
         flushJob?.cancel()
         flushJob = null
         locationTracker.stop()
         stepCounterTracker.stop()
         synchronized(bufferLock) {
-            pointBuffer.clear()
+            outbox = GpsOutbox()
             localDistanceMeters = 0.0
             lastPointLat = null
             lastPointLon = null
             lastFlushedSteps = 0
         }
+        WorkoutDaemonBridge.flushBeforeAction = null
+        WorkoutDaemonBridge.freezeForFinish = null
         activeRoomId = null
         serviceScope.cancel()
         try {
@@ -852,10 +939,13 @@ class WorkoutTrackingService : Service() {
         } catch (_: Exception) {
         }
         val finalStatus = stopStatusOverride ?: "Отключён"
+        val failedSensorInit = stopSensorInitFailed
         WorkoutDaemonBridge.updateState {
             DaemonState(
                 running = false,
                 paused = false,
+                finishPendingUpload = false,
+                sensorInitFailed = failedSensorInit,
                 roomId = null,
                 geoMode = activeGeoMode,
                 schemaVersion = activeSchemaVersion,
@@ -887,11 +977,13 @@ class WorkoutTrackingService : Service() {
         const val ACTION_START = "com.syncmate.mobile.service.ACTION_START"
         const val ACTION_PAUSE = "com.syncmate.mobile.service.ACTION_PAUSE"
         const val ACTION_RESUME = "com.syncmate.mobile.service.ACTION_RESUME"
+        const val ACTION_FREEZE_FOR_FINISH = "com.syncmate.mobile.service.ACTION_FREEZE_FOR_FINISH"
         const val ACTION_UPDATE_CONFIG = "com.syncmate.mobile.service.ACTION_UPDATE_CONFIG"
         const val ACTION_STOP = "com.syncmate.mobile.service.ACTION_STOP"
 
         const val EXTRA_ROOM_ID = "extra_room_id"
         const val EXTRA_GEO_MODE = "extra_geo_mode"
+        const val EXTRA_ACTIVITY_TYPE = "extra_activity_type"
         const val EXTRA_SCHEMA_VERSION = "extra_schema_version"
         const val EXTRA_BROADCAST_INTERVAL_SEC = "extra_broadcast_interval_sec"
         const val EXTRA_DISTANCE_METERS = "extra_distance_meters"
@@ -902,7 +994,6 @@ class WorkoutTrackingService : Service() {
         const val EXTRA_USERNAME = "extra_username"
         const val EXTRA_STARTED_FOREGROUND = "extra_started_foreground"
 
-        private const val MAX_BUFFERED_POINTS = 100
 
         fun startService(
             context: Context,
@@ -912,13 +1003,15 @@ class WorkoutTrackingService : Service() {
             broadcastIntervalSec: Int,
             baseUrl: String,
             session: UserSession?,
-            hasLocationPermission: Boolean
+            hasLocationPermission: Boolean,
+            activityType: ActivityType = ActivityType.RUNNING
         ) {
             val useForeground = hasLocationPermission || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
             val intent = Intent(context, WorkoutTrackingService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_ROOM_ID, roomId)
                 putExtra(EXTRA_GEO_MODE, geoMode.name)
+                putExtra(EXTRA_ACTIVITY_TYPE, activityType.name)
                 putExtra(EXTRA_SCHEMA_VERSION, schemaVersion)
                 putExtra(EXTRA_BROADCAST_INTERVAL_SEC, broadcastIntervalSec)
                 putExtra(EXTRA_BASE_URL, baseUrl)
@@ -963,11 +1056,13 @@ class WorkoutTrackingService : Service() {
             geoMode: GeoMode? = null,
             schemaVersion: Int? = null,
             broadcastIntervalSec: Int? = null,
-            distanceMeters: Double? = null
+            distanceMeters: Double? = null,
+            activityType: ActivityType? = null
         ) {
             val intent = Intent(context, WorkoutTrackingService::class.java).apply {
                 action = ACTION_UPDATE_CONFIG
                 if (geoMode != null) putExtra(EXTRA_GEO_MODE, geoMode.name)
+                if (activityType != null) putExtra(EXTRA_ACTIVITY_TYPE, activityType.name)
                 if (schemaVersion != null) putExtra(EXTRA_SCHEMA_VERSION, schemaVersion)
                 if (broadcastIntervalSec != null) putExtra(EXTRA_BROADCAST_INTERVAL_SEC, broadcastIntervalSec)
                 if (distanceMeters != null) putExtra(EXTRA_DISTANCE_METERS, distanceMeters)

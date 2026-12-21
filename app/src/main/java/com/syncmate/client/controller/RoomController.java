@@ -62,6 +62,7 @@ public class RoomController {
     private Long lastChatRoomId = null;
     private Long lastTelemetryRoomId = null;
 
+    private final java.util.Set<String> telemetryWarnings = new java.util.HashSet<>();
     private boolean simulatorRunning = false;
     private boolean personalPaused = false;
     private int simulatorSchemaVersion = 2;
@@ -220,6 +221,7 @@ public class RoomController {
             boolean isPublic,
             int broadcastIntervalSec,
             String roomMode,
+            String activityType,
             String goalType,
             Double goalValue
     ) {
@@ -237,15 +239,15 @@ public class RoomController {
             try {
                 RoomData room = apiClient.createRoom(
                         title, goal, isPublic, broadcastIntervalSec,
-                        roomMode, goalType, goalValue, null, null
+                        roomMode, activityType, goalType, goalValue, null, null
                 );
                 SwingUtilities.invokeLater(() -> {
                     model.setCurrentRoom(room);
                     model.setActiveSection(AppSection.ROOMS);
                     mainFrame.showToast("Комната создана", "Код приглашения: " + room.inviteCode(), ToastOverlay.Type.SUCCESS);
                 });
-                log.info("[ROOM] Created room {} ({}, mode={}, goalType={}, tick={}s)",
-                        room.id(), room.inviteCode(), room.effectiveRoomMode(), room.effectiveGoalType(), room.broadcastIntervalSec());
+                log.info("[ROOM] Created room {} ({}, mode={}, activity={}, goalType={}, tick={}s)",
+                        room.id(), room.inviteCode(), room.effectiveRoomMode(), room.effectiveActivityType(), room.effectiveGoalType(), room.broadcastIntervalSec());
             } catch (Exception ex) {
                 SwingUtilities.invokeLater(() ->
                         mainFrame.showToast("Не удалось создать комнату", ex.getMessage(), ToastOverlay.Type.ERROR));
@@ -610,10 +612,11 @@ public class RoomController {
             log.debug("[TELEMETRY] ACK accepted={}, rejected={}, dist={}m, steps={}, kcal={}, finished={}",
                     ack.getAcceptedCount(), ack.getRejectedCount(), Math.round(ack.getTotalDistanceMeters()),
                     ack.getTotalSteps(), Math.round(ack.getCaloriesBurned()), ack.getPersonalFinished());
-            if (ack.getRejectedCount() > 0) {
+            if (ack.getAcceptedCount() > 0 && ack.getRejectedCount() == 0) telemetryWarnings.clear();
+            if (ack.getRejectedCount() > 0 && telemetryWarnings.add("POINT_REJECTED")) {
                 mainFrame.showToast(
-                        "Анти-чит: отклонено точек (" + ack.getRejectedCount() + ")",
-                        "Сервер отбросил нереалистичный скачок GPS",
+                        "GPS",
+                        "Часть точек пропущена. Запись продолжается.",
                         ToastOverlay.Type.WARNING
                 );
             }
@@ -656,12 +659,15 @@ public class RoomController {
         }));
 
         telemetryWsClient.setOnError(err -> SwingUtilities.invokeLater(() -> {
+            if (!telemetryWarnings.add(err.getErrorCode())) return;
+            if ("INVALID_ROOM_STATE".equals(err.getErrorCode())) stopSimulator();
             log.warn("[TELEMETRY] WS error {}: {}", err.getErrorCode(), err.getMessage());
             mainFrame.showToast("Ошибка телеметрии", err.getMessage(), ToastOverlay.Type.ERROR);
         }));
     }
 
     private void enterRoomTelemetry(RoomData room) {
+        telemetryWarnings.clear();
         stopSimulator();
         personalPaused = false;
         wsReconnectTimer.stop();

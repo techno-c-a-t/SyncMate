@@ -143,7 +143,7 @@ export function encodeWsPingEnvelope(pingMs) {
 
 function decodeTrackCoord(bytes) {
   const r = new Reader(bytes);
-  const out = { lat: 0, lon: 0, timestampMs: 0, altitudeM: null };
+  const out = { lat: 0, lon: 0, timestampMs: 0, altitudeM: null, breakBefore: false };
   while (!r.eof()) {
     const tag = Number(r.readVarintBig());
     const field = tag >>> 3;
@@ -153,6 +153,7 @@ function decodeTrackCoord(bytes) {
       case 2: out.lon = r.readDouble(); break;
       case 3: out.timestampMs = r.readInt(); break;
       case 4: out.altitudeM = r.readFloat(); break;
+      case 5: out.breakBefore = r.readBool(); break;
       default: r.skip(wire);
     }
   }
@@ -246,7 +247,8 @@ function decodeRoomSnapshot(bytes) {
     goalType: 'NONE',
     goalValue: 0,
     startedAtMs: 0,
-    finishedAtMs: 0
+    finishedAtMs: 0,
+    activityType: 'RUNNING'
   };
   while (!r.eof()) {
     const tag = Number(r.readVarintBig());
@@ -263,6 +265,7 @@ function decodeRoomSnapshot(bytes) {
       case 8: s.goalValue = r.readDouble(); break;
       case 9: s.startedAtMs = r.readInt(); break;
       case 10: s.finishedAtMs = r.readInt(); break;
+      case 11: s.activityType = r.readString() || 'RUNNING'; break;
       default: r.skip(wire);
     }
   }

@@ -1,6 +1,8 @@
 package com.syncmate.mobile.geo
 
 import kotlin.math.sqrt
+import kotlin.math.cos
+import kotlin.math.hypot
 
 data class FilteredCoord(
     val lat: Double,
@@ -18,12 +20,20 @@ data class FilteredCoord(
  */
 class KalmanLocationFilter(
     private val qMetersPerSecond: Float = DEFAULT_PROCESS_NOISE_MPS,
-    private val maxAccuracyM: Float = MAX_ACCURACY_M
+    private val maxAccuracyM: Float = MAX_ACCURACY_M,
+    @Volatile private var maxSpeedMps: Double = DEFAULT_MAX_SPEED_MPS
 ) {
     private var lat: Double = 0.0
     private var lon: Double = 0.0
     private var variance: Double = -1.0
     private var lastTimestampMs: Long = 0L
+
+    @Synchronized
+    fun setMaxSpeedMps(speedMps: Double) {
+        if (speedMps.isFinite() && speedMps > 0.0) {
+            maxSpeedMps = speedMps
+        }
+    }
 
     @Synchronized
     fun reset() {
@@ -81,6 +91,17 @@ class KalmanLocationFilter(
         val effectiveAcc = sanitizedAccuracy.coerceAtLeast(MIN_ACCURACY_M.toDouble())
         val dtMs = timestampMs - lastTimestampMs
         val dtSec = dtMs / 1000.0
+        // Do not smooth a large discontinuity into a sequence of fictitious
+        // intermediate locations. The server confirms a new segment on the next fix.
+        val displacement = 111_320.0 * hypot(lat - this.lat,
+            (lon - this.lon) * cos(Math.toRadians(this.lat)))
+        if (displacement > maxOf(50.0, maxSpeedMps * dtSec)) {
+            this.lat = lat
+            this.lon = lon
+            this.lastTimestampMs = timestampMs
+            variance = effectiveAcc * effectiveAcc
+            return FilteredCoord(lat, lon, accuracyM, timestampMs)
+        }
         val processNoise = qMetersPerSecond.toDouble()
         variance += dtSec * processNoise * processNoise
         lastTimestampMs = timestampMs
@@ -104,5 +125,6 @@ class KalmanLocationFilter(
         const val MAX_ACCURACY_M = 25f
         const val MIN_ACCURACY_M = 1f
         const val DEFAULT_PROCESS_NOISE_MPS = 3.0f
+        const val DEFAULT_MAX_SPEED_MPS = 12.5
     }
 }

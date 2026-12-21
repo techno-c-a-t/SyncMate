@@ -1,5 +1,6 @@
 package com.syncmate.mobile.network
 
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.GoalType
 import com.syncmate.mobile.model.ParticipantTelemetry
 import com.syncmate.mobile.model.RoomMode
@@ -199,6 +200,7 @@ fun RoomSnapshotProto.toModel(): RoomTelemetrySnapshot = RoomTelemetrySnapshot(
     roomStatus = roomStatus,
     participants = participantsList.map { it.toModel() },
     roomMode = runCatching { RoomMode.valueOf(roomMode) }.getOrDefault(RoomMode.NORMAL),
+    activityType = ActivityType.fromRaw(activityType),
     goalType = runCatching { GoalType.valueOf(goalType) }.getOrDefault(GoalType.NONE),
     goalValue = goalValue,
     startedAtMs = startedAtMs,
@@ -225,7 +227,8 @@ fun ParticipantSnapshotProto.toModel(): ParticipantTelemetry = ParticipantTeleme
             lat = it.lat,
             lon = it.lon,
             timestampMs = it.timestampMs,
-            altitudeM = if (it.hasAltitudeM()) it.altitudeM else null
+            altitudeM = if (it.hasAltitudeM()) it.altitudeM else null,
+            breakBefore = it.breakBefore
         )
     },
     elevationGainMeters = elevationGainMeters,

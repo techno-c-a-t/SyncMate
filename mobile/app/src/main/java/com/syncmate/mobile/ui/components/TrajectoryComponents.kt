@@ -51,6 +51,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.GoalType
 import com.syncmate.mobile.model.ParticipantTelemetry
 import com.syncmate.mobile.model.RoomStatus
@@ -82,7 +83,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-private data class MetricPoint(val x: Float, val y: Float)
+private data class MetricPoint(val x: Float, val y: Float, val breakBefore: Boolean = false)
 
 private data class CubicSegment(
     val c1x: Float,
@@ -90,7 +91,8 @@ private data class CubicSegment(
     val c2x: Float,
     val c2y: Float,
     val endX: Float,
-    val endY: Float
+    val endY: Float,
+    val move: Boolean = false
 )
 
 private data class PreparedTrajectory(
@@ -108,7 +110,9 @@ private data class PreparedTrajectory(
  * Проецирует трек в локальные метры, фильтрует микродубли и предрасчитывает
  * центрипетальные кубические сегменты Catmull-Rom (аффинно-инвариантные).
  */
-private fun prepareTrajectory(points: List<TrackPoint>): PreparedTrajectory? {
+private fun prepareTrajectory(raw: List<TrackPoint>): PreparedTrajectory? {
+    // A lone bad first fix should not affect the scale of the recovered route.
+    val points = if (raw.getOrNull(1)?.breakBefore == true) raw.drop(1) else raw
     if (points.size < 2) return null
 
     val origin = points.first()
@@ -120,8 +124,8 @@ private fun prepareTrajectory(points: List<TrackPoint>): PreparedTrajectory? {
         val mx = ((pt.lon - origin.lon) * cosLat0 * 111_320.0).toFloat()
         val my = ((pt.lat - origin.lat) * 111_320.0).toFloat()
         val isLast = idx == points.lastIndex
-        if (filtered.isEmpty()) {
-            filtered.add(MetricPoint(mx, my))
+        if (filtered.isEmpty() || pt.breakBefore) {
+            filtered.add(MetricPoint(mx, my, pt.breakBefore))
         } else {
             val prev = filtered.last()
             val ddx = mx - prev.x
@@ -130,7 +134,7 @@ private fun prepareTrajectory(points: List<TrackPoint>): PreparedTrajectory? {
             if (distSq >= 0.0025f || (isLast && filtered.size == 1)) {
                 filtered.add(MetricPoint(mx, my))
             } else if (isLast) {
-                filtered[filtered.lastIndex] = MetricPoint(mx, my)
+                filtered[filtered.lastIndex] = MetricPoint(mx, my, prev.breakBefore)
             }
         }
     }
@@ -159,12 +163,16 @@ private fun prepareTrajectory(points: List<TrackPoint>): PreparedTrajectory? {
     for (i in 0 until filtered.size - 1) {
         val p1 = filtered[i]
         val p2 = filtered[i + 1]
-        val p0 = if (i > 0) {
+        if (p2.breakBefore) {
+            segments.add(CubicSegment(0f, 0f, 0f, 0f, p2.x, p2.y, move = true))
+            continue
+        }
+        val p0 = if (i > 0 && !p1.breakBefore) {
             filtered[i - 1]
         } else {
             MetricPoint(2f * p1.x - p2.x, 2f * p1.y - p2.y)
         }
-        val p3 = if (i + 2 < filtered.size) {
+        val p3 = if (i + 2 < filtered.size && !filtered[i + 2].breakBefore) {
             filtered[i + 2]
         } else {
             MetricPoint(2f * p2.x - p1.x, 2f * p2.y - p1.y)
@@ -270,6 +278,7 @@ fun TrajectoryCanvas(
                 val rIdleOuter = 18.dp.toPx()
                 val rIdleInner = 6.dp.toPx()
 
+                val breaks = mutableListOf<Offset>()
                 var cachedPath: Path? = null
                 var cachedStart = Offset(w * 0.5f, h * 0.5f)
                 var cachedEnd = Offset(w * 0.5f, h * 0.5f)
@@ -303,7 +312,14 @@ fun TrajectoryCanvas(
 
                         val path = Path()
                         path.moveTo(cachedStart.x, cachedStart.y)
+                        if (prepared.start.breakBefore) breaks.add(cachedStart)
                         for (seg in prepared.segments) {
+                            if (seg.move) {
+                                val sectionStart = Offset(mapX(seg.endX), mapY(seg.endY))
+                                path.moveTo(sectionStart.x, sectionStart.y)
+                                breaks.add(sectionStart)
+                                continue
+                            }
                             path.cubicTo(
                                 mapX(seg.c1x),
                                 mapY(seg.c1y),
@@ -363,6 +379,10 @@ fun TrajectoryCanvas(
                     // Чёткий основной трек
                     drawPath(path = path, color = accentColor, style = coreStroke)
 
+                    for (sectionStart in breaks) {
+                        drawCircle(Warning, radius = 7.dp.toPx(), center = sectionStart, style = startOutlineStroke)
+                    }
+
                     // Маркер старта
                     drawCircle(color = BgSurface, radius = rStartOuter, center = cachedStart)
                     drawCircle(
@@ -393,10 +413,18 @@ fun TrajectoryCanvas(
             .border(1.dp, BorderColor.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
     ) {
         Spacer(modifier = drawModifier)
+        if (remember(points) { points.any { it.breakBefore } }) {
+            Text(
+                text = "Разрыв трека",
+                style = MaterialTheme.typography.labelMedium,
+                color = Warning,
+                modifier = Modifier.align(Alignment.TopStart).background(BgSurface).padding(5.dp)
+            )
+        }
 
         if (prepared == null) {
             Text(
-                text = "Ожидание GPS",
+                text = if (points.isEmpty()) "Ожидание GPS" else "Позиция получена",
                 style = MaterialTheme.typography.labelMedium,
                 color = TextSecondary,
                 modifier = Modifier
@@ -406,8 +434,8 @@ fun TrajectoryCanvas(
         } else if (prepared.spanMeters > 0) {
             Text(
                 text = "масштаб ~${formatMetersCompact(prepared.spanMeters)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextMuted,
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -428,7 +456,8 @@ fun ParticipantTrajectoryCard(
     isCurrentUser: Boolean,
     modifier: Modifier = Modifier,
     localStepsOverride: Int? = null,
-    showHeartRate: Boolean = true
+    showHeartRate: Boolean = true,
+    activityType: ActivityType = ActivityType.RUNNING
 ) {
     val accentColor = remember(participant.avatarColor) {
         parseHexColor(participant.avatarColor, Accent)
@@ -511,17 +540,19 @@ fun ParticipantTrajectoryCard(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
-                        Text(
-                            text = "•",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted
-                        )
-                        Text(
-                            text = paceText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary,
-                            maxLines = 1
-                        )
+                        if (activityType != ActivityType.CYCLING) {
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                            Text(
+                                text = paceText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextSecondary,
+                                maxLines = 1
+                            )
+                        }
                         val hr = participant.lastHeartRate
                         if (showHeartRate && hr != null && hr > 0) {
                             Text(
@@ -604,7 +635,8 @@ fun ParticipantTrajectoryCard(
             // Строка рельефа, калорий и шагомера
             ParticipantMetricsBar(
                 participant = participant,
-                localStepsOverride = localStepsOverride
+                localStepsOverride = localStepsOverride,
+                showSteps = activityType.usesSteps
             )
 
             // Низ: крупная дистанция слева + крупный отрыв по расстоянию справа
@@ -639,7 +671,8 @@ fun ParticipantTrajectoryCard(
 private fun ParticipantMetricsBar(
     participant: ParticipantTelemetry,
     modifier: Modifier = Modifier,
-    localStepsOverride: Int? = null
+    localStepsOverride: Int? = null,
+    showSteps: Boolean = true
 ) {
     val gainM = participant.elevationGainMeters.roundToInt().coerceAtLeast(0)
     val lossM = participant.elevationLossMeters.roundToInt().coerceAtLeast(0)
@@ -647,7 +680,7 @@ private fun ParticipantMetricsBar(
     val steps = maxOf(participant.totalSteps, localStepsOverride ?: 0).coerceAtLeast(0)
     val cadence = participant.cadenceSpm.coerceAtLeast(0)
 
-    val metricsText = remember(gainM, lossM, kcal, steps, cadence) {
+    val metricsText = remember(gainM, lossM, kcal, steps, cadence, showSteps) {
         buildAnnotatedString {
             withStyle(SpanStyle(color = Accent, fontWeight = FontWeight.SemiBold)) {
                 append("↗ +${gainM}м")
@@ -662,14 +695,16 @@ private fun ParticipantMetricsBar(
             withStyle(SpanStyle(color = Warning, fontWeight = FontWeight.SemiBold)) {
                 append("$kcal ккал")
             }
-            withStyle(SpanStyle(color = TextMuted)) {
-                append(" • ")
-            }
-            withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Medium)) {
-                if (cadence > 0) {
-                    append("$steps ш ($cadence/мин)")
-                } else {
-                    append("$steps ш")
+            if (showSteps) {
+                withStyle(SpanStyle(color = TextMuted)) {
+                    append(" • ")
+                }
+                withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.Medium)) {
+                    if (cadence > 0) {
+                        append("$steps ш ($cadence/мин)")
+                    } else {
+                        append("$steps ш")
+                    }
                 }
             }
         }
@@ -1045,6 +1080,36 @@ fun formatPace(speedMps: Float): String {
     val mins = secPerKm / 60
     val secs = secPerKm % 60
     return String.format(Locale.US, "%d:%02d мин/км", mins, secs)
+}
+
+fun formatPaceValue(speedMps: Float): String {
+    if (speedMps < 0.4f) return "—"
+    val secPerKm = (1000.0 / speedMps).roundToInt().coerceAtMost(59 * 60 + 59)
+    val mins = secPerKm / 60
+    val secs = secPerKm % 60
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
+fun computePersonalElapsedSec(
+    roomStatus: RoomStatus,
+    myTelemetry: ParticipantTelemetry?,
+    snapshotReceivedAtMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+    freezeClock: Boolean = false
+): Long {
+    if (roomStatus == RoomStatus.WAITING) return 0L
+    val baseSec = (myTelemetry?.activeDurationSec ?: 0L).coerceAtLeast(0L)
+    if (roomStatus == RoomStatus.FINISHED || myTelemetry?.personalFinished == true || myTelemetry?.isPaused == true || freezeClock) {
+        return baseSec
+    }
+    val hasStartedPersonal = myTelemetry != null && (myTelemetry.acceptedPoints > 0 || baseSec > 0L)
+    if (!hasStartedPersonal) return 0L
+    val deltaSec = if (snapshotReceivedAtMs > 0L) {
+        ((nowMs - snapshotReceivedAtMs) / 1000L).coerceAtLeast(0L)
+    } else {
+        0L
+    }
+    return baseSec + deltaSec
 }
 
 fun formatDurationClock(totalSeconds: Long): String {

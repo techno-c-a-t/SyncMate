@@ -3,12 +3,18 @@ package com.syncmate.mobile
 import com.syncmate.mobile.geo.KalmanLocationFilter
 import com.syncmate.mobile.geo.LocationTracker
 import com.syncmate.mobile.geo.StepCounterTracker
+import com.syncmate.mobile.model.ActivityType
 import com.syncmate.mobile.model.GoalType
+import com.syncmate.mobile.model.ParticipantTelemetry
 import com.syncmate.mobile.model.RoomMode
+import com.syncmate.mobile.model.RoomStatus
 import com.syncmate.mobile.model.UserSession
 import com.syncmate.mobile.network.SyncMateApi
 import com.syncmate.mobile.network.toModel
+import com.syncmate.mobile.service.DaemonState
 import com.syncmate.mobile.service.WorkoutDaemonBridge
+import com.syncmate.mobile.ui.components.computePersonalElapsedSec
+import com.syncmate.mobile.ui.components.formatPaceValue
 import com.syncmate.telemetry.proto.ParticipantSnapshotProto
 import com.syncmate.telemetry.proto.RoomSnapshotProto
 import com.syncmate.telemetry.proto.TelemetryAckProto
@@ -37,6 +43,17 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 class MobileCoreTest {
+    @Test
+    fun largeGpsJumpDoesNotProduceIntermediatePositions() {
+        val filter = KalmanLocationFilter()
+        filter.process(55.0, 37.0, 4f, 1000)
+        val jump = filter.process(55.1, 37.0, 4f, 2000)!!
+        assertEquals(55.1, jump.lat, 1e-8)
+        val next = filter.process(55.10003, 37.0, 4f, 3000)!!
+        assertTrue(next.lat in 55.1..55.10003)
+        assertEquals(55.0, filter.process(55.0, 37.0, 4f, 4000)!!.lat, 1e-8)
+    }
+
 
     @Test
     fun normalizeBaseUrl_handlesSchemesSlashesAndApiPrefix() {
@@ -46,6 +63,7 @@ class MobileCoreTest {
         assertEquals("http://192.168.1.10:8080/api/v1", SyncMateApi.normalizeBaseUrl("http://192.168.1.10:8080/"))
         assertEquals("https://syncmate.app/api/v1", SyncMateApi.normalizeBaseUrl("https://syncmate.app/api/v1/"))
         assertEquals("https://syncmate.app/api/v1", SyncMateApi.normalizeBaseUrl("https://syncmate.app"))
+        assertEquals("http://127.0.0.1:18080/api/v1", SyncMateApi.normalizeBaseUrl("http://127.0.0.1:18080/API/V1/"))
     }
 
     @Test
@@ -252,7 +270,7 @@ class MobileCoreTest {
                     .setRejectedPoints(1)
                     .setLastPointAtMs(1_700_000_004_000L)
                     .addTrack(
-                        TrackCoordProto.newBuilder()
+                        TrackCoordProto.newBuilder().setBreakBefore(true)
                             .setLat(55.7158)
                             .setLon(37.5537)
                             .setTimestampMs(1_700_000_000_000L)
@@ -303,6 +321,7 @@ class MobileCoreTest {
         assertEquals(158, p.lastHeartRate)
         assertEquals(1, p.rejectedPoints)
         assertEquals(1, p.track.size)
+        assertTrue(p.track.first().breakBefore)
         assertEquals(142.0f, p.track.first().altitudeM!!, 1e-3f)
         assertEquals(32.4, p.elevationGainMeters, 1e-4)
         assertEquals(14.2, p.elevationLossMeters, 1e-4)
@@ -442,9 +461,56 @@ class MobileCoreTest {
             val finishReq = server.takeRequest()
             assertEquals("POST", finishReq.method)
             assertEquals("/api/v1/rooms/55/telemetry/finish-personal", finishReq.path)
+
+            // 5. sendChatMessage sends & parses clientMessageId (idempotent retry support)
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(201)
+                    .setBody(
+                        """{"id":901,"roomId":55,"senderId":7,"senderUsername":"runner7","content":"Привет","clientMessageId":"cid-abc-123","createdAt":"2026-12-21T12:00:00Z"}"""
+                    )
+            )
+            val sentMsg = api.sendChatMessage(55L, "Привет", "cid-abc-123")
+            assertEquals(901L, sentMsg.id)
+            assertEquals("cid-abc-123", sentMsg.clientMessageId)
+            val chatReq = server.takeRequest()
+            assertEquals("POST", chatReq.method)
+            assertEquals("/api/v1/rooms/55/messages", chatReq.path)
+            assertTrue(chatReq.body.readUtf8().contains("\"clientMessageId\":\"cid-abc-123\""))
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun personalClockFreezesOnPauseAndPaceHasNoInlineUnits() {
+        val t0 = 1_700_000_000_000L
+        val pausedZero = ParticipantTelemetry(userId = 1L, username = "u", acceptedPoints = 0, activeDurationSec = 0L, isPaused = true)
+        assertEquals(0L, computePersonalElapsedSec(RoomStatus.TRAINING, pausedZero, t0, t0 + 15_000L))
+
+        val pausedAt40 = ParticipantTelemetry(userId = 1L, username = "u", acceptedPoints = 5, activeDurationSec = 40L, isPaused = true)
+        assertEquals(40L, computePersonalElapsedSec(RoomStatus.TRAINING, pausedAt40, t0, t0 + 20_000L))
+
+        val running = ParticipantTelemetry(userId = 1L, username = "u", acceptedPoints = 5, activeDurationSec = 40L, isPaused = false)
+        assertEquals(45L, computePersonalElapsedSec(RoomStatus.TRAINING, running, t0, t0 + 5_000L))
+
+        val finished = ParticipantTelemetry(userId = 1L, username = "u", acceptedPoints = 5, activeDurationSec = 45L, personalFinished = true)
+        assertEquals(45L, computePersonalElapsedSec(RoomStatus.TRAINING, finished, t0, t0 + 60_000L))
+
+        assertEquals("—", formatPaceValue(0f))
+        assertEquals("10:30", formatPaceValue((1000.0 / 630.0).toFloat()))
+    }
+
+    @Test
+    fun daemonStateExposesFinishPendingUploadAndSensorInitFailed() {
+        val pending = DaemonState(running = true, finishPendingUpload = true, offlinePoints = 4)
+        assertTrue(pending.running)
+        assertTrue(pending.finishPendingUpload)
+        assertEquals(4, pending.offlinePoints)
+
+        val failed = DaemonState(running = false, sensorInitFailed = true)
+        assertFalse(failed.running)
+        assertTrue(failed.sensorInitFailed)
     }
 
     @Test
@@ -498,6 +564,34 @@ class MobileCoreTest {
             assertNull(noHrModel.weatherTempC)
             assertNull(noHrModel.weatherWindMps)
             assertNull(noHrModel.weatherCode)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun locationTracker_activityTypeAdaptsMockAndSnapshot() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val tracker = LocationTracker(context = null, scope = scope)
+            tracker.setActivityType(ActivityType.WALKING)
+            val walkPt = tracker.nextMockPoint(stepIndex = 5, schemaVersion = 2, timestampMs = 5_000L)
+            assertTrue("Expected walking speed ~1.5 m/s, got ${walkPt.speedMps}", walkPt.speedMps in 1.2f..1.8f)
+            assertTrue("Expected walking steps > 0", walkPt.steps > 0)
+
+            tracker.setActivityType(ActivityType.CYCLING)
+            val bikePt = tracker.nextMockPoint(stepIndex = 5, schemaVersion = 2, timestampMs = 10_000L)
+            assertTrue("Expected cycling speed ~7.5 m/s, got ${bikePt.speedMps}", bikePt.speedMps in 7.0f..8.0f)
+            assertEquals(0, bikePt.steps)
+
+            val snap = RoomSnapshotProto.newBuilder()
+                .setRoomId(9L)
+                .setRoomStatus("TRAINING")
+                .setRoomMode("NORMAL")
+                .setActivityType("CYCLING")
+                .build()
+                .toModel()
+            assertEquals(ActivityType.CYCLING, snap.activityType)
         } finally {
             scope.cancel()
         }
