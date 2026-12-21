@@ -1068,7 +1068,6 @@ function renderTelemetryCards(forceRedraw = false) {
     const gain = Math.round(p.elevationGainMeters || 0);
     const loss = Math.round(p.elevationLossMeters || 0);
     const kcal = Math.round(p.caloriesBurned || 0);
-    const isCyclingRoom = String(state.currentRoom?.activityType || 'RUNNING').toUpperCase() === 'CYCLING';
     const steps = p.totalSteps || 0;
     const cadence = p.cadenceSpm > 0 ? ` (${p.cadenceSpm}/мин)` : '';
     entry.metricsEl.textContent = isCyclingRoom

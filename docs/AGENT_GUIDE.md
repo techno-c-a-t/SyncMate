@@ -118,7 +118,7 @@
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./server/gradlew -p server test bootJar
 
 # 2. Веб: синтаксис JS + unit-тесты
-node --check web/public/js/*.js && node --test web/tests/*.test.mjs
+for f in web/public/js/*.js; do node --check "$f" || exit 1; done && node --test web/tests/*.test.mjs
 
 # 3. Android: unit-тесты + сборка debug APK
 JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 ./mobile/gradlew -p mobile testDebugUnitTest assembleDebug
